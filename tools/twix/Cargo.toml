@@ -46,3 +46,7 @@ twix_visualization = { workspace = true }
 types = { workspace = true }
 uuid = { workspace = true }
 zenoh = { workspace = true }
+simulate = { workspace = true, optional = true }
+
+[features]
+simulator = ["dep:simulate"]

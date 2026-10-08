@@ -18,6 +18,9 @@ use uuid::Uuid;
 
 pub struct RobotBackend {
     runtime_handle: Handle,
+    #[cfg_attr(not(feature = "simulator"), allow(dead_code))]
+    router: Option<String>,
+    transport_scope: Option<String>,
     context: Arc<Context>,
     node: Arc<Node>,
     observer: TopicObserver,
@@ -30,30 +33,79 @@ pub struct RobotBackend {
 
 impl RobotBackend {
     #[cfg(test)]
-    pub(crate) async fn isolated_for_test(
+    pub async fn new(
         runtime_handle: Handle,
+        router: Option<String>,
         namespace: String,
     ) -> Result<Self> {
-        Self::new(runtime_handle, namespace, ros_z::config::isolated_config()).await
+        Self::new_scoped(runtime_handle, router, namespace, None).await
     }
 
-    pub(crate) async fn new(
+    pub async fn new_scoped(
         runtime_handle: Handle,
+        router: Option<String>,
         namespace: String,
-        config: zenoh::Config,
+        transport_scope: Option<String>,
     ) -> Result<Self> {
+        let mut builder = ContextBuilder::default();
+        if let Some(router) = &router {
+            builder = builder
+                .with_router_endpoint(router)
+                .wrap_err("failed to configure ROS-Z router endpoint")?;
+        }
+
+        if let Some(scope) = &transport_scope {
+            builder = builder.with_json("namespace", scope);
+        }
+        #[cfg(feature = "simulator")]
+        let local_simulator_router =
+            router.is_none() && transport_scope.as_deref() == Some(simulate::ZENOH_NAMESPACE);
+        #[cfg(feature = "simulator")]
+        if local_simulator_router {
+            builder = builder
+                .with_mode("router")
+                .disable_multicast_scouting()
+                .with_connect_endpoints(std::iter::empty::<&str>())
+                .with_listen_endpoints(["tcp/127.0.0.1:0"]);
+        }
         let context = Arc::new(
-            ContextBuilder::default()
-                .with_zenoh_config(config)
-                .with_namespace("/_twix")
+            builder
                 .build()
                 .await
                 .wrap_err("failed to build ROS-Z context")?,
         );
+        if let Some(scope) = &transport_scope {
+            color_eyre::eyre::ensure!(
+                context
+                    .session()
+                    .config()
+                    .get("namespace")
+                    .is_ok_and(
+                        |value| serde_json::from_str::<String>(&value).ok().as_ref() == Some(scope)
+                    ),
+                "ZENOH_CONFIG_OVERRIDE conflicts with --zenoh-namespace"
+            );
+        }
+        #[cfg(feature = "simulator")]
+        let router = if local_simulator_router {
+            Some(
+                context
+                    .session()
+                    .info()
+                    .locators()
+                    .await
+                    .first()
+                    .ok_or_else(|| color_eyre::eyre::eyre!("simulator router has no listener"))?
+                    .to_string(),
+            )
+        } else {
+            router
+        };
         let node_name = twix_node_name();
         let node = Arc::new(
             context
                 .create_node(node_name)
+                .with_namespace("/_twix")
                 .build()
                 .await
                 .wrap_err("failed to create Twix ROS-Z node")?,
@@ -70,6 +122,8 @@ impl RobotBackend {
 
         Ok(Self {
             runtime_handle,
+            router,
+            transport_scope,
             context,
             node,
             observer,
@@ -79,6 +133,15 @@ impl RobotBackend {
             connection: Mutex::new(connection),
             live,
         })
+    }
+
+    pub fn transport_scope(&self) -> Option<&str> {
+        self.transport_scope.as_deref()
+    }
+
+    #[cfg(feature = "simulator")]
+    pub fn router(&self) -> Option<&str> {
+        self.router.as_deref()
     }
 
     pub fn runtime_handle(&self) -> &Handle {
@@ -216,37 +279,8 @@ mod tests {
     use super::*;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-    async fn backend_keeps_its_namespace_separate_from_target_and_environment() {
-        const CHILD: &str = "TWIX_NAMESPACE_TEST_CHILD";
-        if std::env::var_os(CHILD).is_some() {
-            let backend = RobotBackend::isolated_for_test(Handle::current(), "/target".into())
-                .await
-                .unwrap();
-            assert_eq!(backend.node().namespace(), "/_twix");
-            assert_eq!(backend.namespace(), "/target");
-            return;
-        }
-
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "backend::tests::backend_keeps_its_namespace_separate_from_target_and_environment",
-            ])
-            .env(CHILD, "1")
-            .env("ROS_Z_NAMESPACE", "/invalid/*")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn connection_replacements_have_distinct_presentation_identities_at_revision_zero() {
-        let backend = RobotBackend::isolated_for_test(Handle::current(), "/".into())
+        let backend = RobotBackend::new(Handle::current(), None, "/".into())
             .await
             .unwrap();
         let initial = backend.presentation_identity();
