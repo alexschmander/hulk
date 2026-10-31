@@ -161,6 +161,7 @@ pub async fn construct_cargo_command<CargoArguments: Args + CargoCommand>(
     let environment = arguments
         .resolve_environment(manifest_path.as_deref())
         .await?;
+    let is_local_native = !arguments.environment.remote && matches!(environment, Environment::PathCargo);
     let mut cargo = sdk::build_command(
         repository,
         environment,
@@ -188,6 +189,16 @@ pub async fn construct_cargo_command<CargoArguments: Args + CargoCommand>(
         }
     }
     arguments.cargo.apply(&mut cargo);
+
+    // mujoco-rs needs this before it builds dependencies. Use the same cache as
+    // ./twix, including for installed binaries, without requiring a shell export.
+    if is_local_native
+        && std::env::var_os("MUJOCO_DOWNLOAD_DIR").is_none()
+        && let Some(cache_directory) = dirs::cache_dir()
+    {
+        cargo.env("MUJOCO_DOWNLOAD_DIR", cache_directory.join("mujoco-rs"));
+    }
+
     Ok(cargo)
 }
 
