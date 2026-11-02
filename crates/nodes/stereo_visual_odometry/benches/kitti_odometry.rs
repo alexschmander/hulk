@@ -275,7 +275,7 @@ fn kitti_image_to_nv12(image: GrayImage) -> Image {
         encoding: "nv12".to_string(),
         is_bigendian: 0,
         step: MODEL_WIDTH,
-        data: nv12,
+        data: nv12.into(),
         ..Default::default()
     }
 }

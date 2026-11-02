@@ -55,6 +55,53 @@ let client = node.service_client::<AddTwoInts>("add_two_ints").build().await?;
 
 For `rosz`, `twix`, `robot_viewer`, and `hulk_ros_z`, `--config PATH` selects a native Zenoh configuration file. Without the flag these applications use the file named by `ZENOH_CONFIG`, if set, or native defaults. They load only the selected file and report an error if it cannot be loaded. Use trusted configuration files: Zenoh can load referenced plugin configurations. `robot_viewer --router ENDPOINT` instead builds a standalone client configuration and ignores `ZENOH_CONFIG`; it cannot be combined with `--config`.
 
+## Native CDR byte fields
+
+`Message` derives field-level CDR encoding and decoding, composing through nested
+structs, enums and containers without changing their alignment origin or schema.
+Use `ros_z::ZSlice` for immutable owned byte sequences:
+
+```rust
+use ros_z::{Message, ZSlice};
+use serde::{Deserialize, Serialize};
+
+#[derive(Message, Serialize, Deserialize)]
+struct Frame {
+    sequence: u64,
+    #[serde(with = "ros_z::serde_zslice")]
+    data: ZSlice,
+}
+```
+
+Move a `Vec<u8>` into a `ZSlice` with `.into()`. Ordinary `publish(source_time, &frame)` and
+`recv()` retain pixel owners when the byte field occupies one payload segment;
+fragmented byte fields are copied individually. Decoding borrowed bytes must
+copy `ZSlice` fields. Contiguous serialization copies bytes into the destination.
+
+`CdrCodec<T>` is the single typed CDR codec (also exported by the prelude).
+Field composition lives on the required `Message::encode_cdr` and `decode_cdr`
+methods, not codec defaults. Foreign-type implementations (including nalgebra
+and ndarray) use internal Serde field bridges without violating orphan rules.
+Bridges preserve the enclosing alignment origin and consume exactly their fields.
+Custom `WireEncoder`/`WireDecoder` implementations remain supported.
+
+Wire-affecting Serde attributes generate a whole-value bridge automatically,
+still using `CdrCodec<T>`. For hand-written Serde implementations, add
+`#[message(serde)]` to retain their custom wire semantics. Serde-only fields do not retain
+`ZSlice` owners. The field adapter above also supports JSON tooling.
+For a field that implements `MessageSchema` and Serde but not `Message`, put
+`#[message(serde)]` on that field to bridge only it; neighboring native byte
+fields still retain their owners.
+Generic bridged fields require `MessageSchema`, `Serialize`, and `DeserializeOwned`,
+not `Message`; their generic type names use Rust's `type_name`. Native fields
+require `Message`. Field-type bounds support const-generic matrices wherever the
+concrete nalgebra dimensions implement `Message`; recursive fields do not add
+self-referential bounds.
+
+Dynamic subscriptions also retain contiguous byte fields as `DynamicValue::Bytes(ZSlice)`;
+construct these with `DynamicValue::Bytes(vec.into())`. Fragmented fields require a copy.
+Their JSON rendering is unchanged, including compact byte previews.
+
 ## Name Rules
 
 `ros-z` uses Zenoh-native concrete graph names.

@@ -185,7 +185,10 @@ impl X5ReceiverTask {
         let mut nv12_data = vec![0; header.payload_size as usize];
         self.connection.read_exact(&mut nv12_data).await?;
 
-        Ok(X5CameraFrame { header, nv12_data })
+        Ok(X5CameraFrame {
+            header,
+            nv12_data: nv12_data.into(),
+        })
     }
 
     #[cfg(target_endian = "big")]

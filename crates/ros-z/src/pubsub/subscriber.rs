@@ -236,9 +236,9 @@ fn process_sample<T>(
     id: EndpointGlobalId,
     entity: &EndpointEntity,
     sample: &Sample,
-    decode: impl FnOnce(&[u8]) -> Result<T>,
+    decode: impl FnOnce(&zenoh::bytes::ZBytes) -> Result<T>,
 ) -> Result<Received<T>> {
-    let message = decode(&sample.payload().to_bytes())?;
+    let message = decode(sample.payload())?;
     Received::try_from_sample(sample, message)
 }
 
@@ -686,7 +686,7 @@ where
         let sample = self.queue.recv_async().await;
         trace_dequeue(self.subscriber_id, &self.entity, &sample);
         process_sample(self.subscriber_id, &self.entity, &sample, |payload| {
-            C::deserialize(payload)
+            C::deserialize_payload(payload)
                 .map_err(|source| crate::Error::decode(std::any::type_name::<C::Output>(), source))
         })
     }
@@ -723,7 +723,7 @@ impl Subscriber<DynamicPayload, DynamicCdrCodec> {
         let sample = self.queue.recv_async().await;
         trace_dequeue(self.subscriber_id, &self.entity, &sample);
         process_sample(self.subscriber_id, &self.entity, &sample, |payload| {
-            DynamicCdrCodec::deserialize((payload, schema))
+            DynamicCdrCodec::decode_payload(payload, schema)
                 .map_err(|source| crate::Error::decode("ros_z::dynamic::DynamicPayload", source))
         })
     }
