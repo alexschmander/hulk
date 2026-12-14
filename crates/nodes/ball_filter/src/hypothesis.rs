@@ -1,3 +1,4 @@
+use filtering::multivariate_normal_distribution::MultivariateNormalDistribution;
 use std::{f32::consts::PI, time::Duration};
 
 use moving::{MovingPredict, MovingUpdate};
@@ -9,9 +10,7 @@ use serde::{Deserialize, Serialize};
 use coordinate_systems::Ground;
 use linear_algebra::{IntoFramed, Isometry2, Vector2, vector};
 
-use types::{
-    ball_position::BallPosition, multivariate_normal_distribution::MultivariateNormalDistribution,
-};
+use types::ball_position::BallPosition;
 
 mod motion_evidence;
 pub use motion_evidence::MotionEvidence;

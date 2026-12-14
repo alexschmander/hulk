@@ -34,11 +34,8 @@ mod demand_tests {
     }
 
     async fn context() -> ros_z::context::Context {
-        ContextBuilder::default()
+        ContextBuilder::isolated_for_test()
             .with_namespace("/truth_demand")
-            .disable_multicast_scouting()
-            .with_connect_endpoints(std::iter::empty::<&str>())
-            .with_listen_endpoints(std::iter::empty::<&str>())
             .build()
             .await
             .unwrap()
@@ -158,22 +155,12 @@ mod demand_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn scoped_remote_observers_start_and_stop_truth_through_a_router() {
-        let router = ContextBuilder::default()
-            .with_mode("router")
-            .disable_multicast_scouting()
-            .with_connect_endpoints(std::iter::empty::<&str>())
-            .with_listen_endpoints(["tcp/127.0.0.1:0"])
-            .build()
-            .await
-            .unwrap();
+        let router = crate::robotics::test_router().build().await.unwrap();
         let endpoint = router.session().info().locators().await[0].to_string();
         let connect = || {
-            ContextBuilder::default()
-                .with_namespace("/truth_demand")
-                .with_router_endpoint(&endpoint)
+            crate::robotics::scoped_transport(Some(&endpoint), "truth_demand_scope")
                 .unwrap()
-                .disable_multicast_scouting()
-                .with_json("namespace", "truth_demand_scope")
+                .with_namespace("/truth_demand")
                 .build()
         };
         let producer = connect().await.unwrap();
@@ -250,10 +237,10 @@ impl<T: Message> Reference<T> {
     }
     pub async fn publish_observed(&self, truth: &T, observed: &T, time: Time) -> Result<()> {
         if self.demand.active() {
-            self.truth.publish_with_source_time(truth, time).await?;
+            self.truth.publish(time, truth).await?;
         }
         if let Some(publisher) = &self.production {
-            publisher.publish_with_source_time(observed, time).await?;
+            publisher.publish(time, observed).await?;
         }
         Ok(())
     }

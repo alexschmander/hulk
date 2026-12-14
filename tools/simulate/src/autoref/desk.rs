@@ -7,8 +7,8 @@ use super::{
 };
 use crate::{RobotId, TeamId};
 use eframe::egui::{
-    self, Color32, CornerRadius, Margin, Rect, Response, RichText, Sense, Stroke, Ui, WidgetInfo,
-    WidgetType,
+    self, Color32, CornerRadius, Margin, Rect, Response, RichText, Role, Sense, Stroke, Ui,
+    WidgetInfo,
 };
 use egui_material_icons::icons;
 use game_controller_core::{
@@ -123,7 +123,7 @@ pub fn match_strip(ui: &mut Ui, engine: &mut Engine, desk: &mut bool, compact: b
                 )
                 .on_hover_text("Team and player calls with the decision log (R)");
             toggle.widget_info(|| {
-                WidgetInfo::selected(WidgetType::Button, true, *desk, "Referee desk (R)")
+                WidgetInfo::selected(Role::Button, true, *desk, "Referee desk (R)")
             });
             if toggle.clicked() {
                 *desk = !*desk;
@@ -192,7 +192,7 @@ fn score_bug(ui: &mut Ui, game: &Game) {
         .response
         .widget_info(|| {
             WidgetInfo::labeled(
-                WidgetType::Label,
+                Role::Label,
                 true,
                 format!(
                     "HULKs {}, Opponents {}",
@@ -296,7 +296,7 @@ fn call_button(
         .add_enabled(allowed, button)
         .on_hover_text(hint)
         .on_disabled_hover_text(call.refusal(game));
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, allowed, &label));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, allowed, &label));
     if response.clicked() {
         let _ = engine.call(call);
     }
@@ -486,8 +486,7 @@ fn badge(ui: &mut Ui, id: RobotId, selected: bool) -> Response {
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(format!("Select {} in Twix", crate::robot_namespace(id)));
-    response
-        .widget_info(|| WidgetInfo::selected(WidgetType::Button, true, selected, calls::short(id)));
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, calls::short(id)));
     response
 }
 
@@ -629,7 +628,7 @@ pub fn toast(ui: &Ui, rect: Rect, engine: &Engine) {
     else {
         return;
     };
-    egui::Area::new(ui.id().with("referee_toast"))
+    egui::Area::new(ui.scope_id().with("referee_toast"))
         .pivot(egui::Align2::CENTER_TOP)
         .fixed_pos(rect.center_top() + egui::vec2(0.0, 12.0))
         .constrain_to(rect)

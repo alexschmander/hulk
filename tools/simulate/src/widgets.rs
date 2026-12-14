@@ -1,7 +1,7 @@
 //! Presentational pieces shared by the Simulator panel's setup and running views.
 use eframe::egui::{
-    self, Color32, CornerRadius, Margin, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind,
-    Ui, UiBuilder, WidgetInfo, WidgetType,
+    self, Color32, CornerRadius, Margin, Pos2, Rect, Response, RichText, Role, Sense, Stroke,
+    StrokeKind, Ui, UiBuilder, WidgetInfo,
 };
 use egui_material_icons::icons;
 
@@ -20,7 +20,7 @@ pub fn action(ui: &mut Ui, icon: &str, label: &str, compact: bool) -> Response {
     } else {
         response
     };
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
     response
 }
 
@@ -31,7 +31,7 @@ pub fn primary(ui: &mut Ui, icon: &str, label: &str) -> Response {
             .fill(ui.visuals().selection.bg_fill)
             .min_size(egui::vec2(0.0, 26.0)),
     );
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
     response
 }
 
@@ -169,7 +169,7 @@ fn profile_ladder(ui: &mut Ui, selected: &mut Profile) -> Response {
                 }
                 response.widget_info(|| {
                     WidgetInfo::selected(
-                        WidgetType::RadioButton,
+                        Role::RadioButton,
                         ui.is_enabled(),
                         current,
                         profile.label(),
@@ -202,8 +202,7 @@ pub fn profile_picker(ui: &mut Ui, selected: &mut Profile) -> Response {
             let response = ui
                 .add(egui::Button::selectable(open, icons::ICON_INFO.codepoint).small())
                 .on_hover_text(format!("{label} of the selected profile"));
-            response
-                .widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
             response
         })
         .inner;
@@ -530,7 +529,7 @@ pub fn field_preview(
     }
     response.widget_info(|| {
         WidgetInfo::labeled(
-            WidgetType::Other,
+            Role::Unknown,
             true,
             format!(
                 "{} × {} m field with {robots} HULKs and {opponents} opponents",
@@ -635,7 +634,7 @@ mod tests {
         assert_eq!(profile, Profile::BodyStateOdometry);
         let output = click_label(&context, &mut profile, &output, icons::ICON_INFO.codepoint);
         assert!(
-            text(&output, "32 real nodes run per robot")
+            text(&output, "31 real nodes run per robot")
                 .next()
                 .is_some()
         );
@@ -650,7 +649,7 @@ mod tests {
         );
         assert_eq!(profile, Profile::Filtering);
         assert!(
-            text(&output, "27 real nodes run per robot")
+            text(&output, "26 real nodes run per robot")
                 .next()
                 .is_some()
         );

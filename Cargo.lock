@@ -9673,7 +9673,6 @@ dependencies = [
  "pyo3",
  "ros-z",
  "serde",
- "serde_bytes",
  "yuv",
 ]
 
@@ -10364,7 +10363,6 @@ dependencies = [
  "global_parameter_provider",
  "ground_provider",
  "hardware_interface",
- "head_motion",
  "hsl_network_messages",
  "image",
  "json5",
@@ -10385,7 +10383,7 @@ dependencies = [
  "motion_inference",
  "mujoco-rs",
  "nalgebra 0.34.2",
- "nix 0.31.3",
+ "nix",
  "obstacle_filter",
  "odometry",
  "player_states_receiver",

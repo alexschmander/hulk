@@ -88,7 +88,7 @@ impl Image {
             encoding: "rgb8".to_string(),
             is_bigendian: 0,
             step: width,
-            data: rgb,
+            data: rgb.into(),
         }
     }
 }
@@ -177,7 +177,7 @@ impl Image {
         self.width = dest_width as u32;
         self.height = dest_height as u32;
         self.step = dest_step as u32;
-        self.data = dest_data;
+        self.data = dest_data.into();
 
         Ok(())
     }
@@ -188,7 +188,7 @@ impl TryFrom<Image> for RgbImage {
 
     fn try_from(image: Image) -> Result<Self, ImageError> {
         match image.encoding.as_str() {
-            "rgb8" => RgbImage::from_raw(image.width, image.height, image.data).ok_or(
+            "rgb8" => RgbImage::from_raw(image.width, image.height, image.data.to_vec()).ok_or(
                 ImageError::Decoding(DecodingError::from_format_hint(
                     image::error::ImageFormatHint::Unknown,
                 )),
@@ -326,7 +326,7 @@ mod tests {
             encoding: "mono16".to_string(),
             is_bigendian,
             step: width * 2,
-            data,
+            data: data.into(),
             ..Image::default()
         }
     }

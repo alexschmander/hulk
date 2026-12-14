@@ -488,11 +488,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn dropping_capture_drains_queued_samples_and_releases_its_runtime() {
         let context = Arc::new(
-            ContextBuilder::default()
+            ContextBuilder::isolated_for_test()
                 .with_namespace("/capture_lifetime")
-                .disable_multicast_scouting()
-                .with_connect_endpoints(std::iter::empty::<&str>())
-                .with_listen_endpoints(std::iter::empty::<&str>())
                 .build()
                 .await
                 .unwrap(),
@@ -522,7 +519,10 @@ mod tests {
         let runtime = Arc::downgrade(&recording._runtime);
         let publisher = node.publisher::<u32>("sample").build().await.unwrap();
         for value in 0..20 {
-            publisher.publish(&value).await.unwrap();
+            publisher
+                .publish(context.clock().now(), &value)
+                .await
+                .unwrap();
         }
         drop(recording);
         // Simulate failed startup dropping the robot's last external owner.
@@ -552,11 +552,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn resolves_queued_primitive_and_optional_topics_after_producer_teardown() {
-        let context = ContextBuilder::default()
+        let context = ContextBuilder::isolated_for_test()
             .with_namespace("/schema_capture")
-            .disable_multicast_scouting()
-            .with_connect_endpoints(std::iter::empty::<&str>())
-            .with_listen_endpoints(["tcp/127.0.0.1:0"])
             .build()
             .await
             .unwrap();

@@ -154,7 +154,10 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), async {
             while relative.observation.latest().is_none() || absolute.observation.latest().is_none()
             {
-                publisher.publish(&Header::default()).await.unwrap();
+                publisher
+                    .publish(node.clock().now(), &Header::default())
+                    .await
+                    .unwrap();
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })

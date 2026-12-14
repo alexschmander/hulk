@@ -242,16 +242,14 @@ pub(crate) struct NodeSpec {
     pub run: Runner,
 }
 macro_rules! nodes {
-    ($($node:ident),* $(,)?) => { &[$(NodeSpec { name: stringify!($node), run: $node::run_boxed }),*] };
+    (@run primary_state_filter) => { |ctx| primary_state_filter::run_boxed(ctx.clone(), ctx.session().clone()) };
+    (@run $node:ident) => { $node::run_boxed };
+    ($($node:ident),* $(,)?) => { &[$(NodeSpec { name: stringify!($node), run: nodes!(@run $node) }),*] };
 }
 const COMMON: &[NodeSpec] = &[
     NodeSpec {
         name: "led_handler",
         run: led_handler::run_boxed,
-    },
-    NodeSpec {
-        name: "head_motion",
-        run: head_motion::node::run_boxed,
     },
     NodeSpec {
         name: "behavior_node",
@@ -279,7 +277,7 @@ const COMMON: &[NodeSpec] = &[
     },
     NodeSpec {
         name: "hardware_interface",
-        run: hardware_interface::run_boxed,
+        run: |ctx| hardware_interface::run_boxed(ctx.clone(), ctx.session().clone()),
     },
     NodeSpec {
         name: "fall_detection",
@@ -291,7 +289,7 @@ const COMMON: &[NodeSpec] = &[
     },
     NodeSpec {
         name: "button_event_bridge",
-        run: button_event_bridge::run_boxed,
+        run: |ctx| button_event_bridge::run_boxed(ctx.clone(), ctx.session().clone()),
     },
     NodeSpec {
         name: "button_event_handler",
@@ -303,7 +301,7 @@ const COMMON: &[NodeSpec] = &[
     },
     NodeSpec {
         name: "low_state_bridge",
-        run: low_state_bridge::run_boxed,
+        run: |ctx| low_state_bridge::run_boxed(ctx.clone(), ctx.session().clone()),
     },
     NodeSpec {
         name: "whistle_filter",
@@ -352,7 +350,7 @@ mod tests {
     #[test]
     fn presets_are_cumulative_and_keep_all_common_nodes() {
         let mut previous = HashSet::new();
-        for (profile, count) in Profile::PRESETS.into_iter().zip([24, 27, 32, 35]) {
+        for (profile, count) in Profile::PRESETS.into_iter().zip([23, 26, 31, 34]) {
             let names: HashSet<_> = profile.nodes().map(|node| node.name).collect();
             assert_eq!(names.len(), count);
             assert!(previous.is_subset(&names));

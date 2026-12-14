@@ -525,16 +525,19 @@ mod runtime_tests {
             for _ in 0..10 {
                 for (side, publisher) in &publishers {
                     publisher
-                        .publish(&OutgoingMessage::Hsl(HulkMessage::State(StateMessage {
-                            player_number: PlayerNumber::One,
-                            head_yaw: if *side == TeamId::Hulks {
-                                1.234
-                            } else {
-                                -1.234
-                            },
-                            pose: linear_algebra::Pose2::zero(),
-                            ball_position: None,
-                        })))
+                        .publish(
+                            ros_z::time::Clock::wallclock().now(),
+                            &OutgoingMessage::Hsl(HulkMessage::State(StateMessage {
+                                player_number: PlayerNumber::One,
+                                head_yaw: if *side == TeamId::Hulks {
+                                    1.234
+                                } else {
+                                    -1.234
+                                },
+                                pose: linear_algebra::Pose2::zero(),
+                                ball_position: None,
+                            })),
+                        )
                         .await
                         .unwrap();
                 }
@@ -699,14 +702,7 @@ mod runtime_tests {
         let _ = tracing_subscriber::fmt().with_env_filter("motion=warn,hardware_interface=warn,motion_inference=warn,primary_state_filter=warn").try_init();
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let router = runtime
-            .block_on(
-                ContextBuilder::default()
-                    .with_mode("router")
-                    .disable_multicast_scouting()
-                    .with_connect_endpoints(std::iter::empty::<&str>())
-                    .with_listen_endpoints(["tcp/127.0.0.1:0"])
-                    .build(),
-            )
+            .block_on(crate::robotics::test_router().build())
             .unwrap();
         let endpoint =
             runtime.block_on(async { router.session().info().locators().await[0].to_string() });

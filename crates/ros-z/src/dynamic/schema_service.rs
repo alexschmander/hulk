@@ -618,13 +618,7 @@ mod local_schema_capture_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn capture_keeps_primitive_and_optional_schemas_after_node_teardown() {
         let capture = LocalSchemaCapture::default();
-        let context = ContextBuilder::default()
-            .disable_multicast_scouting()
-            .with_connect_endpoints(std::iter::empty::<&str>())
-            .with_listen_endpoints(["tcp/127.0.0.1:0"])
-            .build()
-            .await
-            .unwrap();
+        let context = ContextBuilder::isolated_for_test().build().await.unwrap();
         let node = context.create_node("schema_capture").build().await.unwrap();
         let primitive = node.publisher::<u64>("primitive").build().await.unwrap();
         let optional = node

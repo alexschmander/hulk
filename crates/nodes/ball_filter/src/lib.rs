@@ -1,3 +1,4 @@
+use filtering::multivariate_normal_distribution::MultivariateNormalDistribution;
 mod reacquisition;
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
@@ -18,7 +19,6 @@ use types::{
     ball_percept::BallPercept,
     ball_position::{BallPosition, HypotheticalBallPosition},
     field_dimensions::FieldDimensions,
-    multivariate_normal_distribution::MultivariateNormalDistribution,
     object_detection::{Object, RobocupObjectLabel},
     obstacles::Obstacle,
     odometry,
@@ -101,7 +101,7 @@ pub async fn run(ctx: Arc<Context>) -> Result<()> {
         .create_future_map_builder()
         .create_future_subscriber::<Pose2<Odometry>>("inputs/odometry", Duration::from_millis(1))
         .await?
-        .create_future_subscriber::<TimeWrapper<Vec<Object<RobocupObjectLabel>>>>(
+        .create_future_subscriber::<Vec<Object<RobocupObjectLabel>>>(
             "detected_objects",
             Duration::from_millis(25),
         )
@@ -202,7 +202,7 @@ pub async fn run(ctx: Arc<Context>) -> Result<()> {
                 let frame_percepts = tracker.advance_with_obstacles(
                     time,
                     odometry_pose,
-                    detected_objects.as_ref().map(|d| d.inner.as_slice()),
+                    detected_objects.as_ref().map(|d| d.as_slice()),
                     camera.as_deref(),
                     selected_obstacles.as_ref(),
                     parameters,
@@ -290,46 +290,48 @@ pub async fn run(ctx: Arc<Context>) -> Result<()> {
 
         for obstacles in &output.obstacle_inputs {
             selected_obstacles_pub
-                .publish_with_source_time(obstacles, obstacles.time)
+                .publish(obstacles.time, obstacles)
                 .await?;
         }
         for percepts in &output.ball_percepts {
             ball_percepts_pub
-                .publish_with_source_time(&percepts.inner, percepts.time)
+                .publish(percepts.time, &percepts.inner)
                 .await?;
         }
         best_ball_hypothesis_pub
-            .publish(&output.best_hypothesis)
+            .publish_if_subscribed(node.clock().now(), || async { &output.best_hypothesis })
             .await?;
         filtered_balls_in_image_pub
-            .publish(&output.filtered_balls_in_image)
+            .publish_if_subscribed(node.clock().now(), || async {
+                &output.filtered_balls_in_image
+            })
             .await?;
 
         // Preserve the state timestamp: publication happens after the fusion safety lag.
         // Consumers comparing estimates with sensor truth must not use delivery time.
         if let Some(time) = output.time {
-            filter_state_pub
-                .publish_with_source_time(&output.filter_state, time)
-                .await?;
+            filter_state_pub.publish(time, &output.filter_state).await?;
             last_field_prior_pose = output.field_prior_pose;
             field_prior_pose_pub
-                .publish_with_source_time(
+                .publish(
+                    time,
                     &TimeWrapper {
                         time,
                         inner: output.field_prior_pose,
                     },
-                    time,
                 )
                 .await?;
             schedule_pub
-                .publish_if_subscribed(|| async { output.schedule })
+                .publish_if_subscribed(time, || async { output.schedule })
                 .await?;
             ball_position_pub
-                .publish_with_source_time(&output.filtered_ball, time)
+                .publish(time, &output.filtered_ball)
                 .await?;
         }
         hypothetical_ball_positions_pub
-            .publish(&output.hypothetical_ball_positions)
+            .publish_if_subscribed(node.clock().now(), || async {
+                &output.hypothetical_ball_positions
+            })
             .await?;
     }
 }
@@ -993,9 +995,9 @@ fn is_visible_to_camera(
 
 #[cfg(test)]
 mod tests {
+    use filtering::multivariate_normal_distribution::MultivariateNormalDistribution;
     use linear_algebra::point;
     use nalgebra::vector;
-    use types::multivariate_normal_distribution::MultivariateNormalDistribution;
 
     use super::*;
 
@@ -1260,7 +1262,7 @@ mod tests {
             linear_algebra::vector![640.0, 544.0],
             linear_algebra::Isometry3::identity(),
             linear_algebra::Isometry3::identity(),
-            linear_algebra::Isometry3::from_translation(0.0, 0.0, 1.0),
+            linear_algebra::Isometry3::from_translation(linear_algebra::vector![0.0, 0.0, 1.0]),
         );
         let position = camera
             .pixel_to_ground_with_z(point![320.0, 520.0], 0.105)

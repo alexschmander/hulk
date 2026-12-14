@@ -84,7 +84,8 @@ pub async fn run(ctx: Arc<Context>) -> Result<()> {
         };
 
         ground_to_field_publisher
-            .publish_with_source_time(
+            .publish(
+                time,
                 &ground_to_field_from_field_to_robot(
                     robot_to_field
                         .pose
@@ -94,7 +95,6 @@ pub async fn run(ctx: Arc<Context>) -> Result<()> {
                         .framed_transform(),
                     robot_to_ground,
                 ),
-                time,
             )
             .await?;
     }

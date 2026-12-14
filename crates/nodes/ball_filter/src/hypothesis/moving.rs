@@ -260,7 +260,7 @@ mod tests {
         assert_eq!(untouched.mean, initial().mean);
         assert_eq!(untouched.covariance, initial().covariance);
 
-        let pose = Isometry2::from_parts(linear_algebra::vector![1.0, -2.0], 0.7);
+        let pose = Isometry2::new(linear_algebra::vector![1.0, -2.0], 0.7);
         let rotation = pose.inner.rotation.to_rotation_matrix();
         let mut state_rotation = Matrix4::zeros();
         state_rotation

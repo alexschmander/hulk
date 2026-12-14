@@ -884,13 +884,7 @@ fn transient_local_replays_a_large_local_history_without_blocking() {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let context = ContextBuilder::default()
-                .disable_multicast_scouting()
-                .with_listen_endpoints(std::iter::empty::<&str>())
-                .with_connect_endpoints(std::iter::empty::<&str>())
-                .build()
-                .await
-                .unwrap();
+            let context = ContextBuilder::isolated_for_test().build().await.unwrap();
             let node = context.create_node("large_history").build().await.unwrap();
             let qos = QosProfile {
                 durability: QosDurability::TransientLocal,
@@ -904,7 +898,10 @@ fn transient_local_replays_a_large_local_history_without_blocking() {
                 .await
                 .unwrap();
             for sequence in 0..512 {
-                publisher.publish(&sequence).await.unwrap();
+                publisher
+                    .publish(node.clock().now(), &sequence)
+                    .await
+                    .unwrap();
             }
             let subscriber = node
                 .subscriber::<u64>("logs")
@@ -915,7 +912,7 @@ fn transient_local_replays_a_large_local_history_without_blocking() {
             for sequence in 0..512 {
                 assert_eq!(subscriber.recv().await.unwrap(), sequence);
             }
-            publisher.publish(&512).await.unwrap();
+            publisher.publish(node.clock().now(), &512).await.unwrap();
             assert_eq!(subscriber.recv().await.unwrap(), 512);
         });
         drop(runtime);

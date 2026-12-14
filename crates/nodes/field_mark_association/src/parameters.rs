@@ -225,9 +225,7 @@ mod tests {
         let mut config = FieldMarkAssociationParameters::default();
         config.capacities.imu_queue = 17;
         std::fs::write(&file, serde_json::to_string(&config).unwrap()).unwrap();
-        let context = ContextBuilder::default()
-            .with_mode("peer")
-            .disable_multicast_scouting()
+        let context = ContextBuilder::isolated_for_test()
             .with_parameter_layers([root.clone()])
             .build()
             .await

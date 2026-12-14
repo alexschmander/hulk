@@ -161,7 +161,8 @@ pub async fn construct_cargo_command<CargoArguments: Args + CargoCommand>(
     let environment = arguments
         .resolve_environment(manifest_path.as_deref())
         .await?;
-    let is_local_native = !arguments.environment.remote && matches!(environment, Environment::PathCargo);
+    let is_local_native =
+        !arguments.environment.remote && matches!(environment, Environment::PathCargo);
     let mut cargo = sdk::build_command(
         repository,
         environment,

@@ -1,5 +1,6 @@
 //! Confirm motion from associated observations, without interpreting robot motion
 //! or an unknown displacement during occlusion as ball velocity.
+use filtering::multivariate_normal_distribution::MultivariateNormalDistribution;
 use std::time::Duration;
 
 use coordinate_systems::Ground;
@@ -7,9 +8,7 @@ use linear_algebra::Isometry2;
 use nalgebra::{Matrix2, Matrix4, Vector2};
 use ros_z::{Message, time::Time};
 use serde::{Deserialize, Serialize};
-use types::{
-    multivariate_normal_distribution::MultivariateNormalDistribution, time_wrapper::TimeWrapper,
-};
+use types::time_wrapper::TimeWrapper;
 
 const MINIMUM_INTERVAL: Duration = Duration::from_millis(20);
 const MAXIMUM_INTERVAL: Duration = Duration::from_millis(200);

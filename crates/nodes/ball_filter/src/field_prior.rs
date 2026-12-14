@@ -142,9 +142,9 @@ pub(crate) fn confidence_weight(
 
 #[cfg(test)]
 mod tests {
+    use filtering::multivariate_normal_distribution::MultivariateNormalDistribution;
     use linear_algebra::{point, vector};
     use nalgebra::Matrix4;
-    use types::multivariate_normal_distribution::MultivariateNormalDistribution;
 
     use crate::{BallFilter, BallMode, tracker::Tracker};
 
@@ -215,7 +215,7 @@ mod tests {
             let pose = if millis < 1000 {
                 Some(Isometry2::identity())
             } else {
-                Some(Isometry2::from_parts(vector![9.0, -5.0], 1.0))
+                Some(Isometry2::new(vector![9.0, -5.0], 1.0))
             };
             let selected = tracker
                 .finish_with_field_pose(
@@ -317,7 +317,7 @@ mod tests {
         parameters.field_boundary_margin = 0.5;
         parameters.field_boundary_validity_decay_rate = 2.0;
         let mut balls = vec![hypothesis(1.0, 0.0, 2.0)];
-        let pose = Some(Isometry2::from_parts(vector![100.0, 0.0], 0.0));
+        let pose = Some(Isometry2::new(vector![100.0, 0.0], 0.0));
         decay_stored_validity(
             &mut balls,
             Duration::from_secs(5),
@@ -415,7 +415,7 @@ mod tests {
         let dimensions = FieldDimensions::SPL_2025;
         let mut parameters = parameters();
         parameters.field_boundary_margin = 0.5;
-        let pose = Isometry2::from_parts(vector![2.0, -1.0], 1.4);
+        let pose = Isometry2::new(vector![2.0, -1.0], 1.4);
         let corner = point![dimensions.length / 2.0, dimensions.width / 2.0];
         for clearance in [0.4_f32, 0.8] {
             let offset = (dimensions.ball_radius + clearance) / 2.0_f32.sqrt();
@@ -449,7 +449,7 @@ mod tests {
                         Time::from_nanos(tick * 20_000_000),
                         &parameters,
                         &dimensions,
-                        Some(Isometry2::from_parts(vector![offset, 0.0], 0.0)),
+                        Some(Isometry2::new(vector![offset, 0.0], 0.0)),
                     )
                     .is_some()
             );
@@ -601,8 +601,8 @@ mod tests {
         ];
         for pose in [
             Isometry2::<Ground, Field>::identity(),
-            Isometry2::from_parts(vector![2.0, -1.0], 1.4),
-            Isometry2::from_parts(vector![-3.0, 2.0], -2.7),
+            Isometry2::new(vector![2.0, -1.0], 1.4),
+            Isometry2::new(vector![-3.0, 2.0], -2.7),
         ] {
             let ground_position = pose.inverse() * field_position;
             let ball = hypothesis(ground_position.x(), ground_position.y(), 2.0);
@@ -620,7 +620,7 @@ mod tests {
         assert!(history.at(query).is_none());
         history.insert(Time::from_nanos(120_000_000), Isometry2::identity());
         assert!(history.at(query).is_some());
-        let older = Isometry2::from_parts(vector![1.0, 0.0], 0.0);
+        let older = Isometry2::new(vector![1.0, 0.0], 0.0);
         history.insert(Time::from_nanos(80_000_000), older);
         assert_eq!(history.at(query), Some(older)); // earlier wins a symmetric tie
         for tick in 0..600 {
@@ -649,7 +649,7 @@ mod tests {
         let mut tracker = Tracker::default();
         tracker.filter.hypotheses.push(hypothesis(1.0, 0.0, 2.0));
         let original = tracker.filter.hypotheses[0].position();
-        let bad_pose = Some(Isometry2::from_parts(vector![9.0, 0.0], 0.0));
+        let bad_pose = Some(Isometry2::new(vector![9.0, 0.0], 0.0));
         for tick in 0..100 {
             assert!(
                 tracker

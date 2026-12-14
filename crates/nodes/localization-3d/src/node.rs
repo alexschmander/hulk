@@ -72,7 +72,7 @@ pub async fn run(ctx: Arc<Context>) -> Result<()> {
         state: LocalizationState::Startup,
         heading: None,
     };
-    statuses.publish(&status).await?;
+    statuses.publish(status.time, &status).await?;
     let mut active: Option<Localization> = None;
     let mut previous_primary = PrimaryState::Damping;
     let mut epoch_start = status.time;
@@ -86,7 +86,7 @@ pub async fn run(ctx: Arc<Context>) -> Result<()> {
                     epoch_start = node.clock().now();
                     active = None;
                     status = LocalizationStatus { time: epoch_start, epoch: status.epoch.wrapping_add(1), generation: 0, state: LocalizationState::Startup, heading: None };
-                    statuses.publish(&status).await?;
+                    statuses.publish(status.time, &status).await?;
                 }
                 previous_primary = next_primary;
                 continue;
@@ -103,7 +103,7 @@ pub async fn run(ctx: Arc<Context>) -> Result<()> {
             _ = async { match deadline { Some(t) => node.clock().sleep_until(t).await, None => pending().await } } => {
                 if let Some(active) = active.as_mut() {
                     active.advance_time(node.clock().now());
-                    if status != active.status() { status = active.status(); statuses.publish(&status).await?; }
+                    if status != active.status() { status = active.status(); statuses.publish(status.time, &status).await?; }
                 }
                 continue;
             }
@@ -141,7 +141,7 @@ pub async fn run(ctx: Arc<Context>) -> Result<()> {
                     state: LocalizationState::Startup,
                     heading: None,
                 };
-                statuses.publish(&status).await?;
+                statuses.publish(status.time, &status).await?;
             }
             let localization = if let Some(localization) = active.as_mut() {
                 localization
@@ -181,7 +181,7 @@ pub async fn run(ctx: Arc<Context>) -> Result<()> {
                     }
                 };
                 status = localization.status();
-                statuses.publish(&status).await?;
+                statuses.publish(status.time, &status).await?;
                 localization
             };
             let started = std::time::Instant::now();
@@ -200,15 +200,17 @@ pub async fn run(ctx: Arc<Context>) -> Result<()> {
         localization.advance_time(node.clock().now());
         if status != localization.status() {
             status = localization.status();
-            statuses.publish(&status).await?;
+            statuses.publish(status.time, &status).await?;
         }
         if let Some(estimate) = output.estimate {
-            estimates.publish(&estimate).await?;
+            estimates.publish(estimate.time, &estimate).await?;
         }
         if let Some(error) = &output.diagnostics.failure {
             tracing::warn!(%error, "localization solve failed");
         }
-        diagnostics.publish(&output.diagnostics).await?;
+        diagnostics
+            .publish(output.diagnostics.time, &output.diagnostics)
+            .await?;
     }
 }
 
@@ -258,9 +260,7 @@ mod tests {
             root.join("localization3d.json5"),
             include_str!("../../../../etc/parameters/base/localization3d.json5"),
         )?;
-        let context = ContextBuilder::default()
-            .with_mode("peer")
-            .disable_multicast_scouting()
+        let context = ContextBuilder::isolated_for_test()
             .with_parameter_layers([root.clone()])
             .build()
             .await?;

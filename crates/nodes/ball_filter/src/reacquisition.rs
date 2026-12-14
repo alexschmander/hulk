@@ -59,9 +59,9 @@ pub fn protect_prior(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use filtering::multivariate_normal_distribution::MultivariateNormalDistribution;
     use linear_algebra::point;
     use nalgebra::Matrix4;
-    use types::multivariate_normal_distribution::MultivariateNormalDistribution;
     #[test]
     fn kick_opportunities_unknown_geometry_and_pre_gap_motion_are_exempt() {
         let make = |x, speed| {

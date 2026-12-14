@@ -90,10 +90,13 @@ async fn run(ctx: Arc<Context>) -> Result<()> {
             ground.as_ref().and_then(|ground| ground.inner.as_ref()),
         );
         camera_geometry_pub
-            .publish(&TimeWrapper {
-                time: time_stamp,
-                inner: geometry,
-            })
+            .publish(
+                time_stamp,
+                &TimeWrapper {
+                    time: time_stamp,
+                    inner: geometry,
+                },
+            )
             .await?;
 
         let Some(camera_matrix) = matrix else {
@@ -101,10 +104,13 @@ async fn run(ctx: Arc<Context>) -> Result<()> {
         };
 
         camera_matrix_pub
-            .publish(&TimeWrapper {
-                time: time_stamp,
-                inner: camera_matrix,
-            })
+            .publish(
+                time_stamp,
+                &TimeWrapper {
+                    time: time_stamp,
+                    inner: camera_matrix,
+                },
+            )
             .await?;
     }
 }
@@ -132,8 +138,9 @@ fn compute_cameras(
             ground.inverse(),
             robot_kinematics.head.head_to_robot.inverse(),
             kinematics::forward::head_to_camera(parameters.camera_to_head_pitch.to_radians()),
+            correction_in_robot,
+            correction_in_camera,
         )
-        .to_corrected(correction_in_robot, correction_in_camera)
     });
     (geometry, matrix)
 }
@@ -172,8 +179,9 @@ mod tests {
             ..Default::default()
         };
         let mut robot_kinematics = RobotKinematics::default();
-        robot_kinematics.head.head_to_robot = Isometry3::from_translation(0.02, -0.03, 0.3);
-        let robot_to_ground = Isometry3::from_translation(0.1, -0.2, 0.5);
+        robot_kinematics.head.head_to_robot =
+            Isometry3::from_translation(linear_algebra::vector![0.02, -0.03, 0.3]);
+        let robot_to_ground = Isometry3::from_translation(linear_algebra::vector![0.1, -0.2, 0.5]);
         let camera_info = camera_info();
 
         let (geometry, camera_matrix) = compute_cameras(

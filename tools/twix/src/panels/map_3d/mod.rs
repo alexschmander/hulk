@@ -336,7 +336,7 @@ impl Panel for Map3DPanel {
                         "Field-frame associations require the localization pose source.",
                     );
             });
-            ComboBox::from_id_salt(ui.id().with("pose_source"))
+            ComboBox::from_id_salt(ui.scope_id().with("pose_source"))
                 .selected_text(match self.settings.pose_source {
                     PoseSource::Localization => "Localization",
                     PoseSource::VisualOdometer => "Visual odometry",

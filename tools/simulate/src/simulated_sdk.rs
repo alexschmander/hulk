@@ -120,6 +120,12 @@ pub async fn start(
                             continue;
                         }
                     };
+                    if serde_json::from_str::<serde_json::Value>(&request.header)
+                        .is_ok_and(|header| header["api_id"] == 2017) {
+                        let body = serde_json::json!({"mode": i32::from(control.mode)}).to_string();
+                        respond(&session, "rt/LocoApiTopicResp", request.uuid, Some(body)).await;
+                        continue;
+                    }
                     let mode = requested_mode(&request);
                     if let Some(mode) = mode {
                         if control.mode != mode {
@@ -131,7 +137,7 @@ pub async fn start(
                         // Publish the new ownership before acknowledging the mode change.
                         updates.send_replace(control.clone());
                     }
-                    respond(&session, "rt/LocoApiTopicResp", request.uuid, mode.is_some()).await;
+                    respond(&session, "rt/LocoApiTopicResp", request.uuid, mode.map(|_| String::new())).await;
                 }
                 sample = lights.recv_async() => {
                     let Ok(sample) = sample else { break };
@@ -147,7 +153,7 @@ pub async fn start(
                         control.led = *color;
                         updates.send_replace(control.clone());
                     }
-                    respond(&session, "rt/LightControlApiTopicResp", request.uuid, led.is_ok()).await;
+                    respond(&session, "rt/LightControlApiTopicResp", request.uuid, led.ok().map(|_| String::new())).await;
                 }
                 sample = joints.recv_async() => {
                     let Ok(sample) = sample else { break };
@@ -174,15 +180,11 @@ pub async fn start(
     Ok((control, task))
 }
 
-async fn respond(session: &zenoh::Session, topic: &str, uuid: String, accepted: bool) {
+async fn respond(session: &zenoh::Session, topic: &str, uuid: String, body: Option<String>) {
     let response = RpcRespMsg {
         uuid,
-        header: serde_json::json!({"status": if accepted { 0 } else { 1 }}).to_string(),
-        body: if accepted {
-            String::new()
-        } else {
-            "Unsupported simulator SDK request".into()
-        },
+        header: serde_json::json!({"status": if body.is_some() { 0 } else { 1 }}).to_string(),
+        body: body.unwrap_or_else(|| "Unsupported simulator SDK request".into()),
     };
     let result = async {
         let bytes = cdr::serialize::<_, _, cdr::CdrLe>(&response, cdr::Infinite)?;
@@ -408,26 +410,13 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn global_zenoh_prefix_isolates_sdk_requests_and_replies() {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = format!("tcp/{}", port.local_addr().unwrap());
-        drop(port);
-        let router = ContextBuilder::default()
-            .with_mode("router")
-            .disable_multicast_scouting()
-            .with_connect_endpoints(std::iter::empty::<&str>())
-            .with_listen_endpoints([&endpoint])
-            .build()
-            .await
-            .unwrap();
+        let router = crate::robotics::test_router().build().await.unwrap();
+        let endpoint = router.session().info().locators().await[0].to_string();
         let mut contexts = Vec::new();
         for number in ["42", "43"] {
             contexts.push(
-                ContextBuilder::default()
-                    .with_mode("client")
-                    .with_json("namespace", number)
-                    .with_router_endpoint(&endpoint)
+                crate::robotics::scoped_transport(Some(&endpoint), number)
                     .unwrap()
-                    .disable_multicast_scouting()
                     .build()
                     .await
                     .unwrap(),
@@ -456,8 +445,14 @@ mod tests {
             .build()
             .await
             .unwrap();
-        pub42.publish(&"robot 42".into()).await.unwrap();
-        pub43.publish(&"robot 43".into()).await.unwrap();
+        pub42
+            .publish(node42.clock().now(), &"robot 42".into())
+            .await
+            .unwrap();
+        pub43
+            .publish(node43.clock().now(), &"robot 43".into())
+            .await
+            .unwrap();
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(2), sub42.recv())
                 .await
@@ -553,15 +548,11 @@ mod tests {
         drop(rpc);
         drop(light);
         // Production uses the same isolation helper, even on an unscoped router.
-        let simulation = crate::robotics::scoped_transport(
-            ContextBuilder::default()
-                .with_router_endpoint(&endpoint)
-                .unwrap()
-                .disable_multicast_scouting(),
-        )
-        .build()
-        .await
-        .unwrap();
+        let simulation = crate::robotics::scoped_transport(Some(&endpoint), crate::ZENOH_NAMESPACE)
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
         let unscoped = router.session().declare_subscriber("rt/**").await.unwrap();
         let scoped = router
             .session()
@@ -596,12 +587,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn sdk_modes_take_ownership_and_discard_old_custom_targets() {
-        let context = ContextBuilder::default()
+        let context = ContextBuilder::isolated_for_test()
             .with_namespace("/sdk_test")
-            .with_mode("peer")
-            .disable_multicast_scouting()
-            .with_connect_endpoints(std::iter::empty::<&str>())
-            .with_listen_endpoints(std::iter::empty::<&str>())
             .build()
             .await
             .unwrap();
@@ -609,6 +596,13 @@ mod tests {
         assert_eq!(control.borrow().mode, RobotMode::Damping);
         assert!(request(&context, 2000, 3).await);
         assert_eq!(control.borrow_and_update().mode, RobotMode::Custom);
+        let loco = hardware_interface::LocoClient::new(context.session())
+            .await
+            .unwrap();
+        assert_eq!(
+            loco.get_mode(Duration::from_secs(2)).await.unwrap(),
+            RobotMode::Custom
+        );
         let command = LowCommand {
             motor_commands: vec![
                 booster::MotorCommand {
@@ -674,12 +668,8 @@ mod tests {
         use types::primary_state::PrimaryState;
 
         let context = Arc::new(
-            ContextBuilder::default()
+            ContextBuilder::isolated_for_test()
                 .with_namespace("/led_test")
-                .with_mode("peer")
-                .disable_multicast_scouting()
-                .with_connect_endpoints(std::iter::empty::<&str>())
-                .with_listen_endpoints(std::iter::empty::<&str>())
                 .with_parameter_layers([std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .join("../../etc/parameters/base")])
                 .build()
@@ -703,17 +693,18 @@ mod tests {
             .build()
             .await
             .unwrap();
-        let hardware =
-            AbortOnDropHandle::new(tokio::spawn(hardware_interface::run_boxed(context.clone())));
+        let hardware = AbortOnDropHandle::new(tokio::spawn(hardware_interface::run_boxed(
+            context.clone(),
+            context.session().clone(),
+        )));
         // Wait for the real hardware subscriber before the LED handler's initial publication.
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 commands
-                    .publish(&hardware_interface::LedCommand::Set(LedColor {
-                        r: 1,
-                        g: 2,
-                        b: 3,
-                    }))
+                    .publish(
+                        node.clock().now(),
+                        &hardware_interface::LedCommand::Set(LedColor { r: 1, g: 2, b: 3 }),
+                    )
                     .await
                     .unwrap();
                 if tokio::time::timeout(
@@ -737,7 +728,7 @@ mod tests {
             (PrimaryState::Playing, LedColor::GREEN),
             (PrimaryState::Penalized, LedColor::RED),
         ] {
-            primary.publish(&state).await.unwrap();
+            primary.publish(node.clock().now(), &state).await.unwrap();
             tokio::time::timeout(
                 Duration::from_secs(5),
                 control.wait_for(|control| control.led == Some(color)),
@@ -746,7 +737,10 @@ mod tests {
             .unwrap()
             .unwrap();
         }
-        primary.publish(&PrimaryState::Stop).await.unwrap();
+        primary
+            .publish(node.clock().now(), &PrimaryState::Stop)
+            .await
+            .unwrap();
         for color in [LedColor::BLACK, LedColor::RED] {
             tokio::time::timeout(
                 Duration::from_secs(2),
@@ -759,7 +753,7 @@ mod tests {
         handler.abort();
         let _ = handler.await;
         commands
-            .publish(&hardware_interface::LedCommand::Stop)
+            .publish(node.clock().now(), &hardware_interface::LedCommand::Stop)
             .await
             .unwrap();
         tokio::time::timeout(
@@ -894,12 +888,8 @@ mod tests {
     async fn prepare_makes_a_fallen_robot_ready_for_the_real_detector() {
         let calibration = tempfile::tempdir().unwrap();
         crate::robotics::write_calibration(calibration.path()).unwrap();
-        let context = ContextBuilder::default()
+        let context = ContextBuilder::isolated_for_test()
             .with_namespace("/prepare_readiness_test")
-            .with_mode("peer")
-            .disable_multicast_scouting()
-            .with_connect_endpoints(std::iter::empty::<&str>())
-            .with_listen_endpoints(std::iter::empty::<&str>())
             .with_parameter_layers([
                 std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .join("../../etc/parameters/base"),

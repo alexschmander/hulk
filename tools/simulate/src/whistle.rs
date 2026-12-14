@@ -37,9 +37,12 @@ pub(crate) async fn run(context: &Context, pulse: watch::Receiver<Option<Time>>)
             .borrow()
             .is_some_and(|until| node.clock().now() < until);
         publisher
-            .publish(&Whistle {
-                is_detected: vec![active; config.number_audio_channels],
-            })
+            .publish(
+                node.clock().now(),
+                &Whistle {
+                    is_detected: vec![active; config.number_audio_channels],
+                },
+            )
             .await?;
         node.clock().sleep(period).await;
     }
@@ -62,11 +65,7 @@ mod tests {
         )
         .unwrap();
         let context = Arc::new(
-            ContextBuilder::default()
-                .with_mode("peer")
-                .disable_multicast_scouting()
-                .with_connect_endpoints(std::iter::empty::<&str>())
-                .with_listen_endpoints(std::iter::empty::<&str>())
+            ContextBuilder::isolated_for_test()
                 .with_parameter_layers([
                     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                         .join("../../etc/parameters/base"),

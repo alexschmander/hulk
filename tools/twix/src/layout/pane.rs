@@ -49,7 +49,7 @@ pub(super) fn panel_creation_context<'a>(
         value,
         egui_context: egui_context.clone(),
         render_state: egui_context
-            .data(|data| data.get_temp(eframe::egui::Id::new("render_state"))),
+            .data(|data| data.get_temp(eframe::egui::Id::unique("render_state"))),
     }
 }
 

@@ -163,26 +163,21 @@ impl Startup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ros_z::prelude::*;
     use std::{path::PathBuf, sync::Arc};
     use types::buttons::{ButtonPressType, Buttons};
 
     #[tokio::test(flavor = "multi_thread")]
     async fn raw_body_events_reach_the_real_handler_and_primary_state_filter() {
         let context = Arc::new(
-            crate::robotics::scoped_transport(
-                ContextBuilder::default()
-                    .with_namespace("/button_test")
-                    .disable_multicast_scouting()
-                    .with_connect_endpoints(std::iter::empty::<&str>())
-                    .with_listen_endpoints(["tcp/127.0.0.1:0"])
-                    .with_parameter_layers([
-                        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../etc/parameters/base")
-                    ]),
-            )
-            .build()
-            .await
-            .unwrap(),
+            crate::robotics::scoped_transport(None, crate::ZENOH_NAMESPACE)
+                .unwrap()
+                .with_namespace("/button_test")
+                .with_parameter_layers([
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../etc/parameters/base")
+                ])
+                .build()
+                .await
+                .unwrap(),
         );
         let node = context.create_node("test").build().await.unwrap();
         let buttons = node
@@ -201,14 +196,25 @@ mod tests {
             .await
             .unwrap();
         let mut tasks = tokio::task::JoinSet::new();
-        tasks.spawn(button_event_bridge::run_boxed(context.clone()));
+        tasks.spawn(button_event_bridge::run_boxed(
+            context.clone(),
+            context.session().clone(),
+        ));
         tasks.spawn(button_event_handler::run_boxed(context.clone()));
-        tasks.spawn(primary_state_filter::run_boxed(context.clone()));
+        let (_control, sdk) =
+            crate::simulated_sdk::start(&tokio::runtime::Handle::current(), &context)
+                .await
+                .unwrap();
+        let _sdk = tokio_util::task::AbortOnDropHandle::new(sdk);
+        tasks.spawn(primary_state_filter::run_boxed(
+            context.clone(),
+            context.session().clone(),
+        ));
         tokio::time::timeout(Duration::from_secs(10), async {
             assert_eq!(primary.recv().await.unwrap(), PrimaryState::Damping);
             // Acknowledge discovery through the real bridge/handler, then start assertions.
             loop {
-                safe.publish(&true).await.unwrap();
+                safe.publish(context.clock().now(), &true).await.unwrap();
                 publish(context.session(), 0, ButtonEventType::PressDown)
                     .await
                     .unwrap();
@@ -222,7 +228,7 @@ mod tests {
             // Prove PressDown alone does not change primary state; this also acknowledges
             // the safe-pose cache before sending Stand.
             loop {
-                safe.publish(&true).await.unwrap();
+                safe.publish(context.clock().now(), &true).await.unwrap();
                 publish(context.session(), 0, ButtonEventType::PressDown)
                     .await
                     .unwrap();

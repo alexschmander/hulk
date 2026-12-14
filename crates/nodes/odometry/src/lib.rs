@@ -86,7 +86,7 @@ async fn run(ctx: Arc<Context>) -> Result<()> {
                 .await?;
         }
         if let Some(delta) = estimator.take_delta() {
-            deltas.publish(&delta).await?;
+            deltas.publish(imu_time, &delta).await?;
         }
     }
 }

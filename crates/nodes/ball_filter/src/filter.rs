@@ -1,3 +1,4 @@
+use filtering::multivariate_normal_distribution::MultivariateNormalDistribution;
 use std::time::Duration;
 
 use coordinate_systems::{Field, Ground};
@@ -5,11 +6,7 @@ use linear_algebra::Isometry2;
 use nalgebra::{Matrix2, Matrix4};
 use ros_z::{Message, time::Time};
 use serde::{Deserialize, Serialize};
-use types::{
-    field_dimensions::FieldDimensions,
-    multivariate_normal_distribution::MultivariateNormalDistribution,
-    parameters::BallFilterParameters,
-};
+use types::{field_dimensions::FieldDimensions, parameters::BallFilterParameters};
 
 use crate::hypothesis::{BallHypothesis, BallMode};
 
@@ -433,7 +430,7 @@ mod tests {
         };
         filter.predict(
             Duration::ZERO,
-            Isometry2::from_parts(linear_algebra::vector![-0.5, 0.0], 0.0),
+            Isometry2::new(linear_algebra::vector![-0.5, 0.0], 0.0),
             1.0,
             Matrix4::zeros(),
             Matrix2::zeros(),

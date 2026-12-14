@@ -1,3 +1,4 @@
+use filtering::multivariate_normal_distribution::MultivariateNormalDistribution;
 use std::{boxed::Box, collections::BTreeMap, future::Future, pin::Pin};
 use std::{sync::Arc, time::Duration};
 
@@ -19,7 +20,6 @@ use tokio::task::block_in_place;
 use types::fall_detection::{FallDetection, Posture};
 use types::{
     field_dimensions::FieldDimensions,
-    multivariate_normal_distribution::MultivariateNormalDistribution,
     object_detection::{Object, RobocupObjectLabel},
     obstacle_filter::Hypothesis,
     obstacles::{Obstacle, ObstacleKind},
@@ -132,7 +132,7 @@ async fn run(ctx: Arc<Context>) -> Result<()> {
         .create_future_map_builder()
         .create_future_subscriber::<Pose2<Odometry>>("inputs/odometry", Duration::from_millis(1))
         .await?
-        .create_future_subscriber::<TimeWrapper<Vec<Object<RobocupObjectLabel>>>>(
+        .create_future_subscriber::<Vec<Object<RobocupObjectLabel>>>(
             "detected_objects",
             Duration::from_millis(50),
         )
@@ -206,7 +206,7 @@ async fn run(ctx: Arc<Context>) -> Result<()> {
                             let camera_matrix = camera_matrix_cache.get_nearest(detection_time)
                                 .filter(|camera| frame_stamp_is_recent(detection_time, camera.time));
                             obstacle_filter.process_detection(
-                                detection_time, settings, &detected_objects.inner,
+                                detection_time, settings, &detected_objects,
                                 camera_matrix.as_ref().map(|wrapper| &wrapper.inner), odometry,
                             )
                         } else {
@@ -252,11 +252,11 @@ async fn run(ctx: Arc<Context>) -> Result<()> {
         for output in outputs {
             if let Some(hypotheses) = output.hypotheses {
                 obstacle_filter_hypotheses_pub
-                    .publish_with_source_time(&hypotheses, output.time)
+                    .publish(output.time, &hypotheses)
                     .await?;
             }
             obstacles_pub
-                .publish_with_source_time(&output.obstacles, output.time)
+                .publish(output.time, &output.obstacles)
                 .await?;
         }
     }
@@ -767,7 +767,7 @@ mod tests {
     fn field_pose_lookup_uses_source_metadata_despite_delayed_transport() {
         let source_time = Time::from_nanos(1_000_000_000);
         let transport_time = source_time + Duration::from_millis(80);
-        let pose = Isometry2::from_parts(linear_algebra::vector![1.0, 2.0], 0.0);
+        let pose = Isometry2::new(linear_algebra::vector![1.0, 2.0], 0.0);
         let mut history = FieldPoseHistory::default();
         history.insert(ros_z::pubsub::Received {
             message: pose,
@@ -1052,7 +1052,7 @@ mod tests {
             vector![640.0, 544.0],
             Isometry3::identity(),
             Isometry3::identity(),
-            Isometry3::from_translation(0.0, 0.0, 1.0),
+            Isometry3::from_translation(linear_algebra::vector![0.0, 0.0, 1.0]),
         );
         let original = camera.pixel_to_ground(point![320.0, 400.0]).unwrap();
         let object_at = |position| {
@@ -1192,7 +1192,7 @@ mod tests {
         let frame_time = Time::from_nanos(1_000_000_000);
         let pose = Pose2::new(point![1.0, 0.0], std::f32::consts::FRAC_PI_2);
         filter.advance_ground_frame(frame_time, pose, na::Vector2::zeros());
-        let frame_to_field = Isometry2::from_parts(
+        let frame_to_field = Isometry2::new(
             linear_algebra::vector![1.0, 0.0],
             std::f32::consts::FRAC_PI_2,
         );

@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::LazyLock;
 
-pub use crate::session_config::isolated_config;
+pub use crate::session_config::{isolated_client_config, isolated_config, loopback_router_config};
 
 /// A single configuration override with key, value, and documentation
 #[derive(Serialize, Deserialize, Clone, Debug)]

@@ -876,7 +876,7 @@ mod tests {
                     let delta = KinematicOdometryDelta {
                         previous_time: time - Duration::from_millis(50),
                         time,
-                        current_to_previous: linear_algebra::Isometry2::from_parts(
+                        current_to_previous: linear_algebra::Isometry2::new(
                             vector![if index <= 20 { 0.02 } else { 0.0 }, 0.0],
                             0.0,
                         ),
@@ -1503,7 +1503,7 @@ mod tests {
             let force = estimator
                 .attitude_at(time)
                 .unwrap()
-                .rotation::<Robot>()
+                .as_transform::<Robot>()
                 .inverse()
                 * vector![0.0, 0.0, 9.81];
             estimator
@@ -1653,7 +1653,9 @@ mod tests {
                 epoch: 7,
                 source: types::visual_localization::VisualAssociationSource::Tracking,
                 generation: 0,
-                robot_to_camera: Isometry3::from_translation(0.0, 0.0, -1.0),
+                robot_to_camera: Isometry3::from_translation(linear_algebra::vector![
+                    0.0, 0.0, -1.0
+                ]),
                 camera_intrinsic: Intrinsic::new(
                     nalgebra::vector![300.0, 300.0],
                     point![160.0, 120.0],

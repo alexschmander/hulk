@@ -15,13 +15,10 @@ fn record(sequence: u64) -> LogRecord {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn complete_history_pages_follow_appends_and_reset_on_new_sessions() {
-    let context = ros_z::context::ContextBuilder::default()
+    let context = ros_z::context::ContextBuilder::isolated_for_test()
         .with_clock(ros_z::time::Clock::logical(ros_z::time::Time::from_nanos(
             42,
         )))
-        .disable_multicast_scouting()
-        .with_listen_endpoints(std::iter::empty::<&str>())
-        .with_connect_endpoints(std::iter::empty::<&str>())
         .build()
         .await
         .unwrap();

@@ -622,12 +622,8 @@ mod tests {
             } else {
                 Clock::wallclock()
             };
-            let context = ContextBuilder::default()
+            let context = ContextBuilder::isolated_for_test()
                 .with_clock(clock)
-                .with_mode("peer")
-                .disable_multicast_scouting()
-                .with_connect_endpoints(std::iter::empty::<&str>())
-                .with_listen_endpoints(std::iter::empty::<&str>())
                 .build()
                 .await
                 .unwrap();
@@ -647,10 +643,7 @@ mod tests {
             let wall_before = Clock::wallclock().now();
             tokio::time::timeout(std::time::Duration::from_secs(2), async {
                 while cache.get_latest().is_none() {
-                    publisher
-                        .publish_with_source_time(&7, source_time)
-                        .await
-                        .unwrap();
+                    publisher.publish(source_time, &7).await.unwrap();
                     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 }
             })

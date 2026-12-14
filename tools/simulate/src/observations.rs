@@ -388,7 +388,7 @@ pub(crate) struct CameraInputs {
     skipped_frames: u64,
     info: Publisher<CameraInfo>,
     balls: Reference<TimeWrapper<Vec<Ball>>>,
-    detections: AnnouncedReference<TimeWrapper<Vec<Object<Label>>>>,
+    detections: AnnouncedReference<Vec<Object<Label>>>,
     delta: Reference<VisualOdometryDelta>,
     odometer: Reference<VisualOdometer>,
     motion: CameraMotion,
@@ -432,7 +432,7 @@ impl CameraInputs {
     pub async fn publish(&mut self, frame: &Frame) -> Result<()> {
         let time = frame.time;
         self.info
-            .publish_with_source_time(&camera_info(&frame.sample, time), time)
+            .publish(time, &camera_info(&frame.sample, time))
             .await?;
         self.balls
             .publish(
@@ -450,17 +450,7 @@ impl CameraInputs {
                 .noise
                 .apply(detections, &self.parameters.snapshot().typed().observations);
             self.detections
-                .publish_observed(
-                    &TimeWrapper {
-                        time,
-                        inner: detections.clone(),
-                    },
-                    &TimeWrapper {
-                        time,
-                        inner: observed,
-                    },
-                    time,
-                )
+                .publish_observed(detections, &observed, time)
                 .await?;
         }
         let (odometer, delta) =
@@ -473,11 +463,14 @@ impl CameraInputs {
         self.skipped_frames += frame.sequence.saturating_sub(self.last_sequence + 1);
         self.last_sequence = frame.sequence;
         self.timing
-            .publish(&FrameTiming {
-                captured: time,
-                published: self.clock.now(),
-                skipped_frames: self.skipped_frames,
-            })
+            .publish(
+                self.clock.now(),
+                &FrameTiming {
+                    captured: time,
+                    published: self.clock.now(),
+                    skipped_frames: self.skipped_frames,
+                },
+            )
             .await?;
         Ok(())
     }
@@ -704,11 +697,7 @@ mod tests {
         use std::{sync::Arc, time::Duration};
         use types::obstacles::{Obstacle, ObstacleKind};
         let context = Arc::new(
-            ContextBuilder::default()
-                .with_mode("peer")
-                .disable_multicast_scouting()
-                .with_connect_endpoints(std::iter::empty::<&str>())
-                .with_listen_endpoints(std::iter::empty::<&str>())
+            ContextBuilder::isolated_for_test()
                 .with_parameter_layers([std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("../../etc/parameters/base")])
                 .build()
@@ -731,7 +720,7 @@ mod tests {
             .await
             .unwrap();
         let detections = node
-            .announcing_publisher::<TimeWrapper<Vec<Object<Label>>>>("detected_objects")
+            .announcing_publisher::<Vec<Object<Label>>>("detected_objects")
             .await
             .unwrap();
         let odometry = node
@@ -765,12 +754,18 @@ mod tests {
         };
         for _ in 0..80 {
             let time = node.clock().now();
-            field.publish(&FieldDimensions::SPL_2025).await.unwrap();
+            field
+                .publish(time, &FieldDimensions::SPL_2025)
+                .await
+                .unwrap();
             camera
-                .publish(&TimeWrapper {
+                .publish(
                     time,
-                    inner: sample.camera_matrix.clone(),
-                })
+                    &TimeWrapper {
+                        time,
+                        inner: sample.camera_matrix.clone(),
+                    },
+                )
                 .await
                 .unwrap();
             odometry
@@ -784,10 +779,7 @@ mod tests {
                 .announce(time)
                 .await
                 .unwrap()
-                .publish(&TimeWrapper {
-                    time,
-                    inner: vec![object],
-                })
+                .publish(&vec![object])
                 .await
                 .unwrap();
             tokio::time::sleep(Duration::from_millis(15)).await;
@@ -811,10 +803,7 @@ mod tests {
                 .announce(time)
                 .await
                 .unwrap()
-                .publish(&TimeWrapper {
-                    time,
-                    inner: vec![],
-                })
+                .publish(&vec![])
                 .await
                 .unwrap();
             tokio::time::sleep(Duration::from_millis(15)).await;
@@ -922,15 +911,12 @@ mod tracking_output_gate_tests {
             serde_json::from_str(include_str!("../tests/fixtures/tracking_output_gate.json"))
                 .unwrap();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let context = ContextBuilder::default()
+        let context = ContextBuilder::isolated_for_test()
             .with_namespace("/synthetic_tracking_gate")
             .with_parameter_layers([
                 root.join("../../etc/parameters/base"),
                 root.join("parameters"),
             ])
-            .disable_multicast_scouting()
-            .with_connect_endpoints(std::iter::empty::<&str>())
-            .with_listen_endpoints(std::iter::empty::<&str>())
             .build()
             .await
             .unwrap();

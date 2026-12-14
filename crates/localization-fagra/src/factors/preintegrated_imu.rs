@@ -60,7 +60,7 @@ impl<R: RealField + Copy> PreintegratedImu<R> {
             return spline.state(tau);
         }
         let (mut pose, k) = spline.pose_and_kinematics(tau)?;
-        let robot_to_local = pose.orientation().rotation::<Robot>();
+        let robot_to_local = pose.orientation().as_transform::<Robot>();
         let arm_velocity = Vector3::wrap(k.inner.cross(&self.position.inner));
         pose.inner.translation.vector += (robot_to_local * self.position).inner;
         Ok(TrajectoryState {
@@ -94,7 +94,7 @@ impl<R: RealField + Copy> PreintegratedImu<R> {
             j.fixed_rows_mut::<3>(3).copy_from(&velocity);
             j.fixed_rows_mut::<3>(6).copy_from(&position);
         }
-        let robot_to_local = sample.state.pose.orientation().rotation::<Robot>();
+        let robot_to_local = sample.state.pose.orientation().as_transform::<Robot>();
         sample.state.pose.inner.translation.vector += (robot_to_local * self.position).inner;
         sample.state.velocity += robot_to_local * Vector3::wrap(arm_velocity);
         Ok(sample)
@@ -132,8 +132,8 @@ impl<R: RealField + Copy, S: StateStore<PoseControl<R>> + StateStore<ImuBias<R>>
                     &(root
                         * common::rotation_log(
                             &(dr.inverse()
-                                * a.orientation().rotation::<Robot>().inverse()
-                                * b.orientation().rotation::<Robot>())
+                                * a.orientation().as_transform::<Robot>().inverse()
+                                * b.orientation().as_transform::<Robot>())
                             .inner,
                         )?),
                 )
@@ -141,13 +141,14 @@ impl<R: RealField + Copy, S: StateStore<PoseControl<R>> + StateStore<ImuBias<R>>
             PreintegrationInformation::Full(root) => {
                 let a = self.sensor_state(&spline, self.start_tau)?;
                 let b = self.sensor_state(&spline, self.end_tau)?;
-                let inverse = a.pose.orientation().rotation::<Robot>().inverse();
+                let inverse = a.pose.orientation().as_transform::<Robot>().inverse();
                 let dt = self.delta.duration;
                 let mut error = SVector::<R, 9>::zeros();
                 error
                     .fixed_rows_mut::<3>(0)
                     .copy_from(&common::rotation_log(
-                        &(dr.inverse() * inverse * b.pose.orientation().rotation::<Robot>()).inner,
+                        &(dr.inverse() * inverse * b.pose.orientation().as_transform::<Robot>())
+                            .inner,
                     )?);
                 error.fixed_rows_mut::<3>(3).copy_from(
                     &(inverse * (b.velocity - a.velocity + self.gravity_compensation * dt) - dv)
@@ -185,8 +186,8 @@ impl<R: RealField + Copy, S: StateStore<PoseControl<R>> + StateStore<ImuBias<R>>
             PreintegrationInformation::Rotation(root) => {
                 let a = linearized.pose(self.start_tau)?;
                 let b = linearized.pose(self.end_tau)?;
-                let relative = a.pose.orientation().rotation::<Robot>().inverse()
-                    * b.pose.orientation().rotation::<Robot>();
+                let relative = a.pose.orientation().as_transform::<Robot>().inverse()
+                    * b.pose.orientation().as_transform::<Robot>();
                 let difference = dr.inverse() * relative;
                 let error = common::rotation_log(&difference.inner)?;
                 let inverse = rotation::right_jacobian_inverse(error);
@@ -215,8 +216,9 @@ impl<R: RealField + Copy, S: StateStore<PoseControl<R>> + StateStore<ImuBias<R>>
             PreintegrationInformation::Full(root) => {
                 let a = self.sensor_linearized(&linearized, self.start_tau)?;
                 let b = self.sensor_linearized(&linearized, self.end_tau)?;
-                let inverse_rotation = a.state.pose.orientation().rotation::<Robot>().inverse();
-                let relative = inverse_rotation * b.state.pose.orientation().rotation::<Robot>();
+                let inverse_rotation = a.state.pose.orientation().as_transform::<Robot>().inverse();
+                let relative =
+                    inverse_rotation * b.state.pose.orientation().as_transform::<Robot>();
                 let difference = dr.inverse() * relative;
                 let angle = common::rotation_log(&difference.inner)?;
                 let dt = self.delta.duration;

@@ -60,13 +60,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn reused_joint_message_replaces_values_and_preserves_earlier_packets() {
-        let context = ContextBuilder::default()
-            .disable_multicast_scouting()
-            .with_connect_endpoints(std::iter::empty::<&str>())
-            .with_listen_endpoints(std::iter::empty::<&str>())
-            .build()
-            .await
-            .unwrap();
+        let context = ContextBuilder::isolated_for_test().build().await.unwrap();
         let packets = context
             .session()
             .declare_subscriber("rt/joint_states")
@@ -107,11 +101,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn paired_raw_packets_reach_the_unmodified_bridge_with_the_capture_time() {
         let context = Arc::new(
-            ContextBuilder::default()
+            ContextBuilder::isolated_for_test()
                 .with_namespace("/sensor_test")
-                .disable_multicast_scouting()
-                .with_connect_endpoints(std::iter::empty::<&str>())
-                .with_listen_endpoints(std::iter::empty::<&str>())
                 .build()
                 .await
                 .unwrap(),
@@ -129,7 +120,10 @@ mod tests {
             .build()
             .await
             .unwrap();
-        let task = tokio::spawn(low_state_bridge::run_boxed(context.clone()));
+        let task = tokio::spawn(low_state_bridge::run_boxed(
+            context.clone(),
+            context.session().clone(),
+        ));
         let mut sensors = Sensors::new(context.session()).await.unwrap();
         let time = Time::from_nanos(1_700_000_000_123_456_789);
         let state = LowState {

@@ -522,18 +522,10 @@ fn automatic_referee_robot_roundtrip_and_physical_penalty_handling() {
     use bevy::prelude::*;
     use coordinate_systems::{Field, Ground};
     use linear_algebra::Isometry2;
-    use ros_z::prelude::*;
     use std::{thread, time::Instant};
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let router = runtime
-        .block_on(
-            ContextBuilder::default()
-                .with_mode("router")
-                .disable_multicast_scouting()
-                .with_connect_endpoints(std::iter::empty::<&str>())
-                .with_listen_endpoints(["tcp/127.0.0.1:0"])
-                .build(),
-        )
+        .block_on(crate::robotics::test_router().build())
         .unwrap();
     let endpoint =
         runtime.block_on(async { router.session().info().locators().await[0].to_string() });

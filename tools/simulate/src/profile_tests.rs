@@ -28,14 +28,7 @@ fn validate_profile(profile: crate::Profile, require_acquisition: bool) {
     eprintln!("Validating {}: {profile:?}", profile.label());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let router = runtime
-        .block_on(
-            ContextBuilder::default()
-                .with_mode("router")
-                .disable_multicast_scouting()
-                .with_connect_endpoints(std::iter::empty::<&str>())
-                .with_listen_endpoints(["tcp/127.0.0.1:0"])
-                .build(),
-        )
+        .block_on(crate::robotics::test_router().build())
         .unwrap();
     let endpoint = runtime
         .block_on(async { router.session().info().locators().await })
@@ -70,7 +63,7 @@ fn validate_profile(profile: crate::Profile, require_acquisition: bool) {
             node.subscriber::<types::time_wrapper::TimeWrapper<projection::camera_matrix::CameraMatrix>>("camera_matrix").cache(128).build().await.unwrap(),
             node.subscriber::<linear_algebra::Isometry2<coordinate_systems::Ground,coordinate_systems::Field>>("ground_truth/ground_to_field").cache(10).build().await.unwrap(),
             node.subscriber::<linear_algebra::Isometry2<coordinate_systems::Ground,coordinate_systems::Field>>("ground_to_field").cache(10).build().await.unwrap(),
-            node.subscriber::<types::time_wrapper::TimeWrapper<Vec<types::object_detection::Object<types::object_detection::RobocupObjectLabel>>>>("ground_truth/detected_objects").cache(10).build().await.unwrap(),
+            node.subscriber::<Vec<types::object_detection::Object<types::object_detection::RobocupObjectLabel>>>("ground_truth/detected_objects").cache(10).build().await.unwrap(),
             node.subscriber::<Option<types::ball_position::BallPosition<coordinate_systems::Ground>>>("ball_filter/ball_position").cache(10).build().await.unwrap(),
         )
     });
@@ -248,7 +241,7 @@ fn validate_profile(profile: crate::Profile, require_acquisition: bool) {
     }
     eprintln!(
         "{profile:?}: initial truth detections {}",
-        detected.get_latest().map_or(0, |v| v.inner.len())
+        detected.get_latest().map_or(0, |v| v.len())
     );
     if !profile.localization() {
         assert!(pose.get_latest().is_some());
@@ -337,9 +330,7 @@ fn validate_profile(profile: crate::Profile, require_acquisition: bool) {
     let started = Instant::now();
     loop {
         runtime
-            .block_on(
-                controller.publish_with_source_time(&input, ros_z::time::Clock::wallclock().now()),
-            )
+            .block_on(controller.publish(ros_z::time::Clock::wallclock().now(), &input))
             .unwrap();
         if matches!(io.active_motion(), MotionCommand::WalkWithVelocity { velocity, .. } if (velocity.x()-expected_forward_velocity).abs() < 1e-5)
         {
@@ -354,9 +345,7 @@ fn validate_profile(profile: crate::Profile, require_acquisition: bool) {
     }
     input.buttons.clear();
     runtime
-        .block_on(
-            controller.publish_with_source_time(&input, ros_z::time::Clock::wallclock().now()),
-        )
+        .block_on(controller.publish(ros_z::time::Clock::wallclock().now(), &input))
         .unwrap();
     // Losing the remote source must stop a commanded walk after its 250 ms freshness window.
     thread::sleep(Duration::from_millis(400));
@@ -559,7 +548,6 @@ fn validate_filtering(
         ball_position::BallPosition,
         motion_command::{HeadMotion, ImageRegion, MotionCommand},
         object_detection::{Object, RobocupObjectLabel},
-        time_wrapper::TimeWrapper,
     };
     let (truth, detected, hypotheses, kick, obstacles, search) = runtime.block_on(async {
         let node = io.node();
@@ -571,7 +559,7 @@ fn validate_filtering(
             .build()
             .await
             .unwrap(),
-            node.subscriber::<TimeWrapper<Vec<Object<RobocupObjectLabel>>>>("detected_objects")
+            node.subscriber::<Vec<Object<RobocupObjectLabel>>>("detected_objects")
                 .cache(1)
                 .build()
                 .await
@@ -718,7 +706,7 @@ fn validate_filtering(
         truth.get_latest().unwrap().is_some(),
         "observation loss removed truth"
     );
-    assert!(detected.get_latest().unwrap().inner.is_empty());
+    assert!(detected.get_latest().unwrap().is_empty());
     // Main's search policy may have no cell above its priority threshold while
     // the robot remains in Initial. A published None is a valid search result.
     if let Some(target) = search.get_latest().expect("no search output").as_ref() {
@@ -898,9 +886,7 @@ fn validate_body_state(runtime: &tokio::runtime::Runtime, io: &Robotics, physics
             "walking fixture stopped advancing"
         );
         runtime
-            .block_on(
-                controller.publish_with_source_time(&input, ros_z::time::Clock::wallclock().now()),
-            )
+            .block_on(controller.publish(ros_z::time::Clock::wallclock().now(), &input))
             .unwrap();
         let estimate = *odometry.get_latest().unwrap();
         let actual = *truth.get_nearest(odometry.latest_stamp().unwrap()).unwrap();
@@ -1167,9 +1153,7 @@ fn validate_localization(
     };
     for _ in 0..5 {
         runtime
-            .block_on(
-                controller.publish_with_source_time(&enable, ros_z::time::Clock::wallclock().now()),
-            )
+            .block_on(controller.publish(ros_z::time::Clock::wallclock().now(), &enable))
             .unwrap();
         thread::sleep(Duration::from_millis(20));
     }
@@ -1188,9 +1172,7 @@ fn validate_localization(
             input.buttons.clear();
         }
         runtime
-            .block_on(
-                controller.publish_with_source_time(&input, ros_z::time::Clock::wallclock().now()),
-            )
+            .block_on(controller.publish(ros_z::time::Clock::wallclock().now(), &input))
             .unwrap();
         assert!(io.poll().is_none(), "{}", io.status());
         assert!(!io.status().contains("Emergency stop"), "{}", io.status());

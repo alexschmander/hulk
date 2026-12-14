@@ -402,7 +402,7 @@ impl Estimator {
         let measured_up = self
             .attitude_at(time)
             .filter(|_| tilt_root != 0.0)
-            .map(|a| a.rotation::<Robot>().inverse() * Vector3::<ImuReference, f64>::z_axis());
+            .map(|a| a.as_transform::<Robot>().inverse() * Vector3::<ImuReference, f64>::z_axis());
         Ok(self.graph.add_factor(ImuKinematics {
             controls,
             biases,

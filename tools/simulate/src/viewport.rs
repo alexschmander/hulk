@@ -221,7 +221,7 @@ impl Viewport {
             );
         response.widget_info(|| {
             egui::WidgetInfo::selected(
-                egui::WidgetType::Button,
+                egui::Role::Button,
                 ui.is_enabled(),
                 self.captured.is_some(),
                 "Fly camera (M)",
@@ -504,7 +504,7 @@ impl Viewport {
                     let visible = rect.intersect(view.rect);
                     if visible.is_positive() && self.captured.is_none() {
                         self.labels.push((visible, member.id));
-                        ui.interact(visible, ui.id().with(member.id), egui::Sense::hover())
+                        ui.interact(visible, ui.scope_id().with(member.id), egui::Sense::hover())
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .on_hover_text(format!(
                                 "Select {} in Twix",
@@ -577,7 +577,7 @@ fn paint_badge(painter: &egui::Painter, rect: Rect, color: Color32) -> Color32 {
 
 /// Shortcut legend while the mouse is captured and the cursor is hidden.
 fn capture_legend(ui: &Ui, rect: Rect) {
-    egui::Area::new(ui.id().with("capture_legend"))
+    egui::Area::new(ui.scope_id().with("capture_legend"))
         .pivot(egui::Align2::CENTER_BOTTOM)
         .fixed_pos(rect.center_bottom() - egui::vec2(0.0, 12.0))
         .constrain_to(rect)

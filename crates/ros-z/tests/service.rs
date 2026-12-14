@@ -756,13 +756,8 @@ async fn dynamic_client_discovers_and_calls_typed_service() {
     use ros_z::dynamic::{
         DynamicJsonRenderPolicy, dynamic_payload_to_json, json::dynamic_payload_from_json,
     };
-    let context = ContextBuilder::default()
-        .disable_multicast_scouting()
-        .with_connect_endpoints(std::iter::empty::<&str>())
-        .with_listen_endpoints(["tcp/127.0.0.1:0"])
-        .build()
-        .await
-        .unwrap();
+    use serde_json::json;
+    let context = ContextBuilder::isolated_for_test().build().await.unwrap();
     let node = context
         .create_node("dynamic_service_test")
         .build()

@@ -51,11 +51,13 @@ impl ImageOverlay for ProjectedFieldLinesOverlay {
         let bracket = Selection::Bracket {
             max_gap: Duration::from_secs(2),
         };
-        let mut dimensions =
-            OverlayInput::new::<FieldDimensions>("field_dimensions", Selection::latest());
-        dimensions.source.projection = TimeProjection::SourceTime;
+        let mut dimensions = OverlayInput::new::<FieldDimensions>(
+            "field_dimensions",
+            Selection::latest(),
+            TimeProjection::SourceTime,
+        );
         let mut status =
-            OverlayInput::new::<LocalizationStatus>("localization/status", Selection::latest());
+            OverlayInput::wrapped::<LocalizationStatus>("localization/status", Selection::latest());
         let latched = ObservationPolicy::default().with_subscriber_qos(QosProfile {
             durability: QosDurability::TransientLocal,
             ..Default::default()
@@ -63,11 +65,11 @@ impl ImageOverlay for ProjectedFieldLinesOverlay {
         dimensions.source.live_policy = latched;
         status.source.live_policy = latched;
         vec![
-            OverlayInput::new::<TimeWrapper<CameraMatrix>>("camera_matrix", bracket.clone()),
-            OverlayInput::new::<LocalizationEstimate>("localization/estimate", bracket),
+            OverlayInput::wrapped::<TimeWrapper<CameraMatrix>>("camera_matrix", bracket.clone()),
+            OverlayInput::wrapped::<LocalizationEstimate>("localization/estimate", bracket),
             status,
             dimensions,
-            OverlayInput::new::<TimeWrapper<VisualLocalizationFrame>>(
+            OverlayInput::wrapped::<TimeWrapper<VisualLocalizationFrame>>(
                 "field_mark_association/visual_localization_local",
                 Selection::Exact,
             ),
@@ -169,7 +171,7 @@ impl ImageOverlay for ProjectedFieldLinesOverlay {
         Ok(())
     }
 
-    fn paint(&self, painter: &TwixPainter<Pixel>) {
+    fn image_overlay(&self, painter: &TwixPainter<Pixel>) {
         let Some(sample) = &self.sample else {
             return;
         };
@@ -413,7 +415,7 @@ mod tests {
     #[test]
     fn projection_rejects_invalid_depth_and_clips_crossing_segments() {
         let projection = FieldProjection {
-            field_to_camera: Isometry3::from_rotation(linear_algebra::vector![
+            field_to_camera: Isometry3::from_axis_angle(linear_algebra::vector![
                 0.0, -FRAC_PI_2, 0.0
             ]),
             intrinsics: Intrinsic::default(),

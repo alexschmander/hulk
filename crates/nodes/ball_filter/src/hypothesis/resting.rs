@@ -102,7 +102,7 @@ mod tests {
         );
         assert_eq!(distribution.mean, before.mean);
         assert_eq!(distribution.covariance, before.covariance);
-        let pose = Isometry2::from_parts(linear_algebra::vector![2.0, -1.0], 0.7);
+        let pose = Isometry2::new(linear_algebra::vector![2.0, -1.0], 0.7);
         let rotation = pose.inner.rotation.to_rotation_matrix();
         RestingPredict::predict(&mut distribution, Duration::ZERO, pose, noise);
         assert!(

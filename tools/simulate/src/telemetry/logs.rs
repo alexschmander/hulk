@@ -143,9 +143,9 @@ impl Logs {
                     }
                     match tokio::time::timeout(
                         std::time::Duration::from_secs(1),
-                        publisher.publish_with_source_time(
-                            &record,
+                        publisher.publish(
                             ros_z::time::Time::from_nanos(record.simulation_time),
+                            &record,
                         ),
                     )
                     .await

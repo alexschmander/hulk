@@ -35,12 +35,11 @@ impl Drop for Target {
 }
 impl Controller {
     pub async fn new(configuration: &Configuration, members: Vec<Member>) -> Result<Self> {
-        let mut builder = ContextBuilder::default()
-            .with_namespace("/simulator/gamepad")
-            .with_json("namespace", crate::ZENOH_NAMESPACE);
-        if let Some(router) = &configuration.router {
-            builder = builder.with_router_endpoint(router)?;
-        }
+        let builder = crate::robotics::scoped_transport(
+            configuration.router.as_deref(),
+            crate::ZENOH_NAMESPACE,
+        )?
+        .with_namespace("/simulator/gamepad");
         let source = Arc::new(builder.build().await?);
         let node = source.create_node("gamepad_router").build().await?;
         let input = node
@@ -67,9 +66,7 @@ impl Controller {
                     member = receiver.recv() => {
                         let Some(member) = member else { break; };
                         let result: Result<Target> = async {
-                            let mut builder = ContextBuilder::default().with_namespace(crate::team::robot_namespace(member.id))
-                                .with_json("namespace", crate::team::transport_scope(member.id));
-                            if let Some(router) = &router { builder = builder.with_router_endpoint(router)?; }
+                            let builder = crate::robotics::scoped_transport(router.as_deref(), &crate::team::transport_scope(member.id))?.with_namespace(crate::team::robot_namespace(member.id));
                             let context = Arc::new(builder.build().await?);
                             let node = context.create_node("simulator_gamepad").build().await?;
                             let publisher = node.publisher("inputs/controller_input").build().await?;
@@ -91,7 +88,7 @@ impl Controller {
                                 target.suppress_start = true;
                             }
                             if target.suppress_start { output.buttons.retain(|button| button.name != Button::Start); }
-                            target.publisher.publish(&output).await?;
+                            target.publisher.publish(target.context.clock().now(), &output).await?;
                         }
                     }
                 }

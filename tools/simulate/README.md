@@ -13,7 +13,7 @@ The [profile plan](PROFILES.md) records topic ownership and validation contracts
 
 | Preset | Additional real nodes | Remaining ideal inputs |
 | --- | --- | --- |
-| Motion & behavior | Common 24-node stack per robot, including search, raw sensor/button bridges, LED handler, whistle filter and HSL communications; one shared gamepad handler | Body geometry, odometry, field pose, first ball, other robots and fixed goalposts |
+| Motion & behavior | Common 23-node stack per robot, including search, raw sensor/button bridges, LED handler, whistle filter and HSL communications; one shared gamepad handler | Body geometry, odometry, field pose, first ball, other robots and fixed goalposts |
 | Ball and obstacle filtering | Ball filter, visual-kick selector and obstacle filter | Body geometry, odometry and field pose; synthetic camera detections |
 | Body state & odometry | Kinematics, support foot, ground provider, camera matrix and odometry | Field pose; synthetic camera detections and camera calibration |
 | Localization | Field-mark association and 3D/2D localization | Synthetic camera detections, calibration and coherent camera-motion measurements |
@@ -34,7 +34,7 @@ Vision and microphone processing remain out of scope.
 Fetch Git LFS assets, including the K1 meshes and `etc/neural_networks/*.onnx`.
 The simulator needs MuJoCo 3.9 and a compatible ONNX Runtime shared library.
 `mujoco-rs` downloads MuJoCo during the first build.
-Set `ORT_DYLIB_PATH` to your ONNX Runtime library if it is not available in the loader's search path.
+The repository development shell sets `ORT_LIB_PATH` to the ONNX Runtime library directory and `ORT_PREFER_DYNAMIC_LINK=1`. Outside that shell, set both variables before building and make the library available to the runtime loader.
 
 ```sh
 ./twix --simulator /hulks/1
@@ -312,15 +312,6 @@ The captured-frame regression `localization_startup_frame_acquires_with_producti
 Run `localization_acquisition_and_tracking` explicitly with `--ignored` to exercise live acquisition and walking with ONNX Runtime and motion models.
 OS gamepad capture could not be tested here because no input device or `uinput` was available; injected controller messages and the no-device local startup path were tested.
 
-On the tested Linux environment, dynamically loading ONNX Runtime 1.22.1 caused an exit-time crash in its global environment destructor.
-Preloading the same library made startup, rendering and shutdown succeed:
-
-```sh
-LD_PRELOAD="$ORT_DYLIB_PATH${LD_PRELOAD:+:$LD_PRELOAD}" ./twix --simulator /hulks/1
-```
-
-This is an environment-specific workaround, not a change to motion inference.
-
 ## Automatic referee
 
 Select **Auto referee** before starting, then choose the HSL division and its Foundation or Advanced configuration independently of the field location and ball.
@@ -469,7 +460,7 @@ MCAP replay is topic playback and does not reconstruct a deterministic physics r
 
 ## Agent access through MCP
 
-Run `./simulator-mcp` from an MCP client as a local stdio server. It launches its own headless simulator worker. The launcher sets the MuJoCo library path; the same models and ONNX Runtime setup described above are required. Set `ORT_DYLIB_PATH` when the runtime is not on the loader's search path. Scene rendering requires headless EGL. With ONNX Runtime 1.22.1 on the tested Linux system, also use the `LD_PRELOAD` workaround above to avoid its exit-time destructor crash; worker exit failures are reported by the stop operation.
+Run `./simulator-mcp` from an MCP client as a local stdio server. It launches its own headless simulator worker. The launcher sets the MuJoCo library path; the same models and ONNX Runtime setup described above are required. Scene rendering requires headless EGL. Use the same ONNX Runtime library directory for building and running the server.
 
 Example client configuration (replace the repository and library paths):
 
@@ -478,7 +469,7 @@ Example client configuration (replace the repository and library paths):
   "mcpServers": {
     "simulator": {
       "command": "/path/to/hulk/simulator-mcp",
-      "env": { "ORT_DYLIB_PATH": "/path/to/libonnxruntime.so" }
+      "env": { "ORT_LIB_PATH": "/path/to/lib", "ORT_PREFER_DYNAMIC_LINK": "1", "LD_LIBRARY_PATH": "/path/to/lib" }
     }
   }
 }

@@ -64,14 +64,11 @@ async fn next_half_packets_reach_the_real_primary_state_filter() {
     }
 
     let context = Arc::new(
-        ContextBuilder::default()
+        ContextBuilder::isolated_for_test()
             .with_namespace("/next_half_test")
             .with_parameter_layers([
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../etc/parameters/base")
             ])
-            .disable_multicast_scouting()
-            .with_connect_endpoints(std::iter::empty::<&str>())
-            .with_listen_endpoints(["tcp/127.0.0.1:0"])
             .build()
             .await
             .unwrap(),
@@ -107,7 +104,14 @@ async fn next_half_packets_reach_the_real_primary_state_filter() {
         .await
         .unwrap();
     let mut tasks = JoinSet::new();
-    tasks.spawn(primary_state_filter::run_boxed(context.clone()));
+    let (_control, sdk) = crate::simulated_sdk::start(&tokio::runtime::Handle::current(), &context)
+        .await
+        .unwrap();
+    let _sdk = tokio_util::task::AbortOnDropHandle::new(sdk);
+    tasks.spawn(primary_state_filter::run_boxed(
+        context.clone(),
+        context.session().clone(),
+    ));
     tokio::time::timeout(Duration::from_secs(5), async {
         assert_eq!(primary.recv().await.unwrap(), PrimaryState::Damping);
         assert!(safe.wait_for_subscribers(1, Duration::from_secs(1)).await);
@@ -118,13 +122,19 @@ async fn next_half_packets_reach_the_real_primary_state_filter() {
                 .wait_for_subscribers(1, Duration::from_secs(1))
                 .await
         );
-        safe.publish(&true).await.unwrap();
-        player.publish(&PlayerNumber::One).await.unwrap();
+        safe.publish(context.clock().now(), &true).await.unwrap();
+        player
+            .publish(context.clock().now(), &PlayerNumber::One)
+            .await
+            .unwrap();
         // A response acknowledges that the real node has received player_number.
         loop {
-            game.publish(&game_state(FilteredGameState::Initial))
-                .await
-                .unwrap();
+            game.publish(
+                context.clock().now(),
+                &game_state(FilteredGameState::Initial),
+            )
+            .await
+            .unwrap();
             if let Ok(state) = tokio::time::timeout(Duration::from_millis(20), primary.recv()).await
             {
                 assert_eq!(state.unwrap(), PrimaryState::Damping);
@@ -134,26 +144,34 @@ async fn next_half_packets_reach_the_real_primary_state_filter() {
         for expected in [PrimaryState::Damping, PrimaryState::Prepare] {
             if expected == PrimaryState::Prepare {
                 buttons
-                    .publish(&Buttons {
-                        f1: None,
-                        stand: Some(ButtonPressType::Short),
-                        walking: None,
-                    })
+                    .publish(
+                        context.clock().now(),
+                        &Buttons {
+                            f1: None,
+                            stand: Some(ButtonPressType::Short),
+                            walking: None,
+                        },
+                    )
                     .await
                     .unwrap();
                 assert_eq!(primary.recv().await.unwrap(), expected);
             }
             for state in [FilteredGameState::Initial, FilteredGameState::Ready] {
-                game.publish(&game_state(state)).await.unwrap();
+                game.publish(context.clock().now(), &game_state(state))
+                    .await
+                    .unwrap();
                 assert_eq!(primary.recv().await.unwrap(), expected);
             }
         }
         buttons
-            .publish(&Buttons {
-                f1: None,
-                stand: Some(ButtonPressType::Long),
-                walking: None,
-            })
+            .publish(
+                context.clock().now(),
+                &Buttons {
+                    f1: None,
+                    stand: Some(ButtonPressType::Long),
+                    walking: None,
+                },
+            )
             .await
             .unwrap();
         assert_eq!(primary.recv().await.unwrap(), PrimaryState::Initial);
@@ -162,14 +180,19 @@ async fn next_half_packets_reach_the_real_primary_state_filter() {
                 (FilteredGameState::Initial, PrimaryState::Initial),
                 (FilteredGameState::Ready, PrimaryState::Ready),
             ] {
-                game.publish(&game_state(FilteredGameState::Finished))
-                    .await
-                    .unwrap();
+                game.publish(
+                    context.clock().now(),
+                    &game_state(FilteredGameState::Finished),
+                )
+                .await
+                .unwrap();
                 assert_eq!(primary.recv().await.unwrap(), PrimaryState::Finished);
                 let mut next_half = game_state(state);
                 next_half.half = hsl_network_messages::Half::Second;
                 next_half.penalties[PlayerNumber::One] = penalized.then(Default::default);
-                game.publish(&next_half).await.unwrap();
+                game.publish(context.clock().now(), &next_half)
+                    .await
+                    .unwrap();
                 assert_eq!(
                     primary.recv().await.unwrap(),
                     if penalized {
@@ -202,7 +225,7 @@ async fn real_udp_game_controller_returns_penalties_and_team_messages() {
     }}).to_string()).unwrap();
     // A private peer prevents this test from discovering another running robot.
     let context = Arc::new(
-        ContextBuilder::default()
+        ContextBuilder::isolated_for_test()
             .with_clock(ros_z::time::Clock::logical(
                 ros_z::time::Clock::wallclock().now(),
             ))
@@ -211,9 +234,6 @@ async fn real_udp_game_controller_returns_penalties_and_team_messages() {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../etc/parameters/base"),
                 parameters.path().to_owned(),
             ])
-            .disable_multicast_scouting()
-            .with_connect_endpoints(std::iter::empty::<&str>())
-            .with_listen_endpoints(["tcp/127.0.0.1:0"])
             .build()
             .await
             .unwrap(),
@@ -243,6 +263,10 @@ async fn real_udp_game_controller_returns_penalties_and_team_messages() {
     tasks.spawn(behavior_node::run_boxed(context.clone()));
     drop(gc_port);
     drop(hsl_port);
+    let (_control, sdk) = crate::simulated_sdk::start(&tokio::runtime::Handle::current(), &context)
+        .await
+        .unwrap();
+    let _sdk = tokio_util::task::AbortOnDropHandle::new(sdk);
     spawn_network(&context, &mut tasks);
     let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     tokio::time::timeout(Duration::from_secs(8), async {
@@ -342,7 +366,7 @@ async fn upstream_hsl_game_controller_roundtrip() {
     )
     .unwrap();
     let context = Arc::new(
-        ContextBuilder::default()
+        ContextBuilder::isolated_for_test()
             .with_clock(ros_z::time::Clock::logical(
                 ros_z::time::Clock::wallclock().now(),
             ))
@@ -351,9 +375,6 @@ async fn upstream_hsl_game_controller_roundtrip() {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../etc/parameters/base"),
                 parameters.path().to_owned(),
             ])
-            .disable_multicast_scouting()
-            .with_connect_endpoints(std::iter::empty::<&str>())
-            .with_listen_endpoints(["tcp/127.0.0.1:0"])
             .build()
             .await
             .unwrap(),
@@ -368,6 +389,10 @@ async fn upstream_hsl_game_controller_roundtrip() {
     let mut tasks = JoinSet::new();
     tasks.spawn(global_parameter_provider::run_boxed(context.clone()));
     tasks.spawn(behavior_node::run_boxed(context.clone()));
+    let (_control, sdk) = crate::simulated_sdk::start(&tokio::runtime::Handle::current(), &context)
+        .await
+        .unwrap();
+    let _sdk = tokio_util::task::AbortOnDropHandle::new(sdk);
     spawn_network(&context, &mut tasks);
     tasks.spawn(whistle_filter::run_boxed(context.clone()));
     let (pulse, receiver) = tokio::sync::watch::channel(None);

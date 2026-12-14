@@ -449,10 +449,7 @@ fn malformed_input_is_rejected() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_publish_two_subscribers_retain_pixel_pointers() -> ros_z::Result<()> {
-    let context = ContextBuilder::default()
-        .disable_multicast_scouting()
-        .build()
-        .await?;
+    let context = ContextBuilder::isolated_for_test().build().await?;
     let node = context.create_node("native_cdr_sharing").build().await?;
     let publisher = node.publisher::<Stereo>("/native_stereo").build().await?;
     let first = node.subscriber::<Stereo>("/native_stereo").build().await?;
@@ -471,7 +468,7 @@ async fn real_publish_two_subscribers_retain_pixel_pointers() -> ros_z::Result<(
     let value = stereo();
     let left = value.left.bytes.as_ptr();
     let right = value.right.bytes.as_ptr();
-    publisher.publish(&value).await?;
+    publisher.publish(node.clock().now(), &value).await?;
     let one = tokio::time::timeout(Duration::from_secs(5), first.recv())
         .await
         .unwrap()?;
@@ -519,10 +516,7 @@ async fn service_request_and_reply_retain_pixel_owners() -> ros_z::Result<()> {
             Stereo::type_info()
         }
     }
-    let context = ContextBuilder::default()
-        .disable_multicast_scouting()
-        .build()
-        .await?;
+    let context = ContextBuilder::isolated_for_test().build().await?;
     let node = context.create_node("native_cdr_echo").build().await?;
     let mut server = node.service_server::<Echo>("native_echo").build().await?;
     let client = node.service_client::<Echo>("native_echo").build().await?;

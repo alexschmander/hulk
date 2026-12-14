@@ -13,3 +13,24 @@ pub fn isolated_config() -> Config {
     )
     .expect("valid static loopback config")
 }
+
+/// Connect only to the specified router, without scouting or opening a listener.
+pub fn isolated_client_config(router: &str) -> zenoh::Result<Config> {
+    let mut config = isolated_config();
+    config.insert_json5("mode", "'client'")?;
+    config.insert_json5("listen/endpoints", "[]")?;
+    config.insert_json5(
+        "connect/endpoints",
+        &serde_json::json!([router]).to_string(),
+    )?;
+    Ok(config)
+}
+
+/// A router that accepts connections on an ephemeral loopback port only.
+pub fn loopback_router_config() -> Config {
+    let mut config = isolated_config();
+    config
+        .insert_json5("mode", "'router'")
+        .expect("valid router mode");
+    config
+}

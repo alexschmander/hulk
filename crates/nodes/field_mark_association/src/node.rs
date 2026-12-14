@@ -68,7 +68,7 @@ pub async fn run(ctx: Arc<Context>) -> Result<()> {
 
     // Consume only payloads, without joining the announcement protocol or its KeepAll queue.
     let detected_objects = node
-        .subscriber::<TimeWrapper<Vec<Object<RobocupObjectLabel>>>>("detected_objects")
+        .subscriber::<Vec<Object<RobocupObjectLabel>>>("detected_objects")
         .qos(QosProfile {
             history: QosHistory::KeepLast(
                 NonZeroUsize::new(capacities.detections_queue)
@@ -108,12 +108,19 @@ pub async fn run(ctx: Arc<Context>) -> Result<()> {
         )
         .build()
         .await?;
+    let receive_detection = || async {
+        let sample = detected_objects.recv_with_metadata().await?;
+        Ok::<_, ros_z::Error>(TimeWrapper {
+            time: sample.source_time,
+            inner: sample.message,
+        })
+    };
     let mut pending_frame = None;
     loop {
         // A completion may win select while a newer payload is already in the subscriber queue.
         // This loop is the sole receiver, so a ready queue cannot be drained by another task.
         if pending_frame.is_some() && detected_objects.is_ready() {
-            keep_latest_detection(&mut pending_frame, detected_objects.recv().await?);
+            keep_latest_detection(&mut pending_frame, receive_detection().await?);
         }
         let objects = match pending_frame.take() {
             Some(frame) => frame,
@@ -123,7 +130,7 @@ pub async fn run(ctx: Arc<Context>) -> Result<()> {
                     processing_context.record_attitude(sample.source_time, &sample.message);
                     continue;
                 }
-                objects = detected_objects.recv() => objects?,
+                objects = receive_detection() => objects?,
             },
         };
         let image_time = objects.time;
@@ -140,7 +147,7 @@ pub async fn run(ctx: Arc<Context>) -> Result<()> {
                     result?;
                     break;
                 }
-                objects = detected_objects.recv() => {
+                objects = receive_detection() => {
                     let objects = objects?;
                     if objects.time > image_time {
                         keep_latest_detection(&mut pending_frame, objects);

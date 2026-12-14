@@ -188,7 +188,7 @@ impl ParameterSource {
         ui.label("Node");
         let node = ui
             .add(
-                CompletionEdit::new(ui.id().with("node"), &nodes, &mut self.node_editor)
+                CompletionEdit::new(ui.scope_id().with("node"), &nodes, &mut self.node_editor)
                     .request_focus(std::mem::take(&mut self.focus_requested)),
             )
             .on_hover_text(
@@ -205,7 +205,7 @@ impl ParameterSource {
         ui.spacing_mut().text_edit_width = f32::INFINITY;
         let path = ui
             .add(CompletionEdit::new(
-                ui.id().with("path"),
+                ui.scope_id().with("path"),
                 paths,
                 &mut self.path_editor,
             ))
@@ -422,9 +422,7 @@ mod tests {
         NodeParameters<ThresholdParameters>,
     ) {
         let context = ContextBuilder::default()
-            .with_mode("peer")
-            .disable_multicast_scouting()
-            .with_connect_endpoints([endpoint])
+            .with_zenoh_config(ros_z::config::isolated_client_config(endpoint).unwrap())
             .with_parameter_layers(layers.iter().cloned())
             .build()
             .await
@@ -453,19 +451,12 @@ mod tests {
         )
         .unwrap();
         let layers = [base, robot.clone()];
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let endpoint = format!("tcp/127.0.0.1:{port}");
         let context = ContextBuilder::default()
-            .with_mode("peer")
-            .disable_multicast_scouting()
-            .with_listen_endpoints([endpoint.as_str()])
+            .with_zenoh_config(ros_z::config::loopback_router_config())
             .build()
             .await
             .unwrap();
+        let endpoint = context.session().info().locators().await[0].to_string();
         let client = Arc::new(context.create_node("twix").build().await.unwrap());
         let server = start_parameter_node(&endpoint, &layers).await;
 

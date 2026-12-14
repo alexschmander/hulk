@@ -119,19 +119,21 @@ async fn run(ctx: Arc<Context>) -> Result<()> {
         }
 
         debug_odometry_pub
-            .publish_if_subscribed(|| ready(output.previous_to_current()))
+            .publish_if_subscribed(node.clock().now(), || ready(output.previous_to_current()))
             .await?;
-        odometer_pub.publish(&output.odometer).await?;
+        odometer_pub
+            .publish(output.odometer.time, &output.odometer)
+            .await?;
         if !matches!(output.outcome, TrackingOutcome::Reset { .. })
             && triangulated_features_pub.has_subscribers()
         {
             let triangulated_features = pipeline.triangulated_features();
             triangulated_features_pub
-                .publish_if_subscribed(|| ready(triangulated_features))
+                .publish_if_subscribed(node.clock().now(), || ready(triangulated_features))
                 .await?;
         }
         processing_duration_pub
-            .publish_if_subscribed(|| ready(duration))
+            .publish_if_subscribed(node.clock().now(), || ready(duration))
             .await?;
     }
 }

@@ -301,7 +301,7 @@ mod tests {
             vector![640.0, 544.0],
             Isometry3::identity(),
             Isometry3::identity(),
-            Isometry3::from_translation(0.0, 0.0, 1.0),
+            Isometry3::from_translation(linear_algebra::vector![0.0, 0.0, 1.0]),
         );
         let dimensions = FieldDimensions::SPL_2025;
         let position = camera
@@ -1614,7 +1614,7 @@ mod tests {
             linear_algebra::vector![640.0, 544.0],
             linear_algebra::Isometry3::identity(),
             linear_algebra::Isometry3::identity(),
-            linear_algebra::Isometry3::from_translation(100.0, 0.0, 1.0),
+            linear_algebra::Isometry3::from_translation(linear_algebra::vector![100.0, 0.0, 1.0]),
         );
         for millis in (1040..2040).step_by(40) {
             detector_frame(
@@ -1818,7 +1818,7 @@ mod tests {
             linear_algebra::vector![640.0, 544.0],
             linear_algebra::Isometry3::identity(),
             linear_algebra::Isometry3::identity(),
-            linear_algebra::Isometry3::from_translation(0.0, 0.0, 100.0),
+            linear_algebra::Isometry3::from_translation(linear_algebra::vector![0.0, 0.0, 100.0]),
         );
         assert!(!negative_evidence::clearly_visible(
             &ball,
@@ -1877,7 +1877,7 @@ mod tests {
             vector![640.0, 544.0],
             Isometry3::identity(),
             Isometry3::identity(),
-            Isometry3::from_translation(0.0, 0.0, 1.0),
+            Isometry3::from_translation(linear_algebra::vector![0.0, 0.0, 1.0]),
         );
         let dimensions = FieldDimensions::SPL_2025;
         let mut parameters = crate::test_parameters();
@@ -1965,7 +1965,7 @@ mod tests {
                 vector![640.0, 544.0],
                 Isometry3::identity(),
                 Isometry3::identity(),
-                Isometry3::from_translation(0.0, 0.0, 1.0),
+                Isometry3::from_translation(linear_algebra::vector![0.0, 0.0, 1.0]),
             ),
         };
         let detections = [Object {

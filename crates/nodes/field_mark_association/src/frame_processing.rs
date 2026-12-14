@@ -142,15 +142,19 @@ pub(crate) async fn process_detected_objects(
         let runtime = tokio::runtime::Handle::current();
         // Await each blocking send before starting another: publication keeps the single frame
         // slot, but never occupies an ingestion worker. Cancellation cannot abort an active send.
-        tokio::task::spawn_blocking(move || runtime.block_on(publisher.publish(&message)))
-            .await
-            .wrap_err("field-mark association publisher failed")??;
+        tokio::task::spawn_blocking(move || {
+            runtime.block_on(publisher.publish(message.time, &message))
+        })
+        .await
+        .wrap_err("field-mark association publisher failed")??;
     }
     if started.elapsed() <= max_age && frame_is_current(&frame, ctx, max_age, localization.source) {
         let publisher = Arc::clone(&ctx.global_localization_publisher);
         let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
-            runtime.block_on(publisher.publish_if_subscribed(|| ready(localization.debug)))
+            runtime.block_on(
+                publisher.publish_if_subscribed(frame.image_time, || ready(localization.debug)),
+            )
         })
         .await
         .wrap_err("field-mark association debug publisher failed")??;
@@ -342,7 +346,7 @@ mod tests {
     #[test]
     fn snapshot_selection_uses_preceding_pose_from_the_same_generation() {
         let pose = PoseEstimate {
-            pose: Isometry3::from_translation(1.0, 0.0, 0.0),
+            pose: Isometry3::from_translation(linear_algebra::vector![1.0, 0.0, 0.0]),
             covariance: nalgebra::SMatrix::identity(),
         };
         let previous = TimeWrapper {
@@ -433,7 +437,8 @@ mod tests {
         replacement.inner.generation += 1;
         replacement.inner.estimate.covariance *= 2.0;
         replacement.inner.last_successful_solve = replacement.time;
-        replacement.inner.estimate.pose = Isometry3::from_translation(1.0, 2.0, 0.0);
+        replacement.inner.estimate.pose =
+            Isometry3::from_translation(linear_algebra::vector![1.0, 2.0, 0.0]);
 
         let mut history = CacheInner::new(128);
         history.insert(tracking.time, tracking.clone());

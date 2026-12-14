@@ -639,8 +639,10 @@ fn double_flight_fuses_zero_specific_force_without_ground_contact() {
     };
     let camera = camera();
     let mut feet = RobotKinematics::default();
-    feet.left_leg.sole_to_robot = Isometry3::from_translation(0.0, 0.05, -0.3);
-    feet.right_leg.sole_to_robot = Isometry3::from_translation(0.0, -0.05, -0.3);
+    feet.left_leg.sole_to_robot =
+        Isometry3::from_translation(linear_algebra::vector![0.0, 0.05, -0.3]);
+    feet.right_leg.sole_to_robot =
+        Isometry3::from_translation(linear_algebra::vector![0.0, -0.05, -0.3]);
     let mut observed_peak = 0.0_f64;
     for index in 0..=200 {
         let t = index as f64 * 0.002;

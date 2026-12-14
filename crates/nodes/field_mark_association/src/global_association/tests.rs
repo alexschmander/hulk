@@ -1034,7 +1034,7 @@ fn sparse_retained_covariance() -> nalgebra::Matrix6<f64> {
 #[test]
 fn tracking_uses_raw_image_features_even_when_their_rays_reach_the_horizon() {
     let mut geometry = geometry();
-    geometry.estimate.pose = Isometry3::from_translation(0.0, 0.0, 0.45);
+    geometry.estimate.pose = Isometry3::from_translation(linear_algebra::vector![0.0, 0.0, 0.45]);
     let robot_to_camera = Isometry3::<Robot, Camera>::wrap(nalgebra::Isometry3::rotation(vector![
         0.0,
         -std::f32::consts::FRAC_PI_2,

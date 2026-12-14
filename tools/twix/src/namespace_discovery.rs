@@ -68,7 +68,6 @@ fn child_node_namespace(key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ros_z::context::ContextBuilder;
     use std::time::Duration;
 
     async fn wait_for(discovery: &NamespaceDiscovery, expected: &[&str]) {
@@ -84,24 +83,17 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn discovers_history_and_dynamic_players_across_scopes_and_removes_departed_nodes() {
         let scope = format!("twix_discovery_{}", uuid::Uuid::new_v4().simple());
-        let root = ContextBuilder::default()
-            .with_json("namespace", &scope)
-            .with_mode("router")
-            .disable_multicast_scouting()
-            .with_connect_endpoints(std::iter::empty::<&str>())
-            .with_listen_endpoints(["tcp/127.0.0.1:0"])
+        let root = crate::backend::scoped_test_context(None, &scope)
             .build()
             .await
             .unwrap();
         let endpoint = root.session().info().locators().await[0].to_string();
-        let first = ContextBuilder::default()
-            .with_router_endpoint(&endpoint)
-            .unwrap()
-            .with_json("namespace", format!("{scope}/hulks/1"))
-            .with_namespace("/hulks/1")
-            .build()
-            .await
-            .unwrap();
+        let first =
+            crate::backend::scoped_test_context(Some(&endpoint), &format!("{scope}/hulks/1"))
+                .with_namespace("/hulks/1")
+                .build()
+                .await
+                .unwrap();
         let node1 = first.create_node("behavior").build().await.unwrap();
         let node2 = first.create_node("motion").build().await.unwrap();
         let _internal = first
@@ -112,14 +104,12 @@ mod tests {
             .unwrap();
         let discovery = NamespaceDiscovery::new(root.session()).await.unwrap();
         wait_for(&discovery, &["/hulks/1"]).await;
-        let second = ContextBuilder::default()
-            .with_router_endpoint(&endpoint)
-            .unwrap()
-            .with_json("namespace", format!("{scope}/opponents/1"))
-            .with_namespace("/opponents/1")
-            .build()
-            .await
-            .unwrap();
+        let second =
+            crate::backend::scoped_test_context(Some(&endpoint), &format!("{scope}/opponents/1"))
+                .with_namespace("/opponents/1")
+                .build()
+                .await
+                .unwrap();
         let other = second.create_node("behavior").build().await.unwrap();
         wait_for(&discovery, &["/hulks/1", "/opponents/1"]).await;
         drop(node1);

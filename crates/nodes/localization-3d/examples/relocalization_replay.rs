@@ -23,7 +23,7 @@ use mcap::{
     records::Record,
     sans_io::{LinearReadEvent, LinearReader},
 };
-use ros_z::{CdrCodec, message::WireDecoder, time::Time};
+use ros_z::{CdrCodec, Message, message::WireDecoder, time::Time};
 use types::{
     camera_geometry::{CameraGeometry, interpolate_camera_geometry},
     field_dimensions::FieldDimensions,
@@ -118,6 +118,7 @@ fn main() -> Result<()> {
     let mut file = File::open(path)?;
     let mut reader = LinearReader::new();
     let mut topics = BTreeMap::new();
+    let mut unwrapped_detections = BTreeSet::new();
     let mut events = Vec::new();
     let mut seen = BTreeSet::new();
     let mut field = None;
@@ -130,6 +131,12 @@ fn main() -> Result<()> {
             }
             LinearReadEvent::Record { opcode, data } => match mcap::parse_record(opcode, data)? {
                 Record::Channel(c) => {
+                    if c.topic == "detected_objects"
+                        && c.metadata.get("ros_z.type_name")
+                            == Some(&Vec::<Object<RobocupObjectLabel>>::type_name())
+                    {
+                        unwrapped_detections.insert(c.id);
+                    }
                     topics.insert(c.id, c.topic);
                 }
                 Record::Message { header, data } => {
@@ -162,19 +169,27 @@ fn main() -> Result<()> {
                                 CdrCodec::<TimeWrapper<CameraGeometry>>::deserialize(&data)?,
                             ))
                         }
-                        "visual_odometry/current_left_camera_to_visual_odometer" => Some(
-                            Event::Vo(CdrCodec::<VisualOdometer>::deserialize(&data)?),
-                        ),
+                        "visual_odometry/current_left_camera_to_visual_odometer" => {
+                            Some(Event::Vo(CdrCodec::<VisualOdometer>::deserialize(&data)?))
+                        }
+                        // New recordings keep the image timestamp in MCAP metadata.
+                        // Older recordings carry it inside the payload.
+                        "detected_objects" if unwrapped_detections.contains(&header.channel_id) => {
+                            Some(Event::Objects(TimeWrapper {
+                                time: Time::from_nanos(header.publish_time as i64),
+                                inner: CdrCodec::<Vec<Object<RobocupObjectLabel>>>::deserialize(
+                                    &data,
+                                )?,
+                            }))
+                        }
                         "detected_objects" => Some(Event::Objects(CdrCodec::<
                             TimeWrapper<Vec<Object<RobocupObjectLabel>>>,
                         >::deserialize(
                             &data
                         )?)),
-                        "localization/status" => {
-                            Some(Event::Reset(
-                                CdrCodec::<LocalizationStatus>::deserialize(&data)?,
-                            ))
-                        }
+                        "localization/status" => Some(Event::Reset(
+                            CdrCodec::<LocalizationStatus>::deserialize(&data)?,
+                        )),
                         "debug/solve_diagnostics" => Some(Event::Solve),
                         _ => continue,
                     };

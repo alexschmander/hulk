@@ -44,7 +44,7 @@ impl TwixLayout {
 
     #[cfg(feature = "simulator")]
     pub fn reconnect(&mut self, backend: &Arc<RobotBackend>, context: &Context) {
-        let renderer = context.data(|data| data.get_temp(eframe::egui::Id::new("render_state")));
+        let renderer = context.data(|data| data.get_temp(eframe::egui::Id::unique("render_state")));
         for (_, tile) in self.tree.tiles.iter_mut() {
             if let egui_tiles::Tile::Pane(panel) = tile {
                 if matches!(panel, SelectablePanel::SimulatorPanel(_)) {

@@ -75,12 +75,16 @@ struct Arguments {
     #[arg(long, value_name = "ENDPOINT")]
     connect: Vec<String>,
 
+    /// Connect only to the specified Zenoh router.
+    #[arg(long, conflicts_with = "connect", value_name = "ENDPOINT")]
+    router: Option<String>,
+
     /// Global Zenoh key prefix, including discovery and raw SDK traffic.
     #[arg(long)]
     zenoh_namespace: Option<String>,
 
     /// Use the simulator's isolated transport instead of connecting to live robots.
-    #[arg(long, conflicts_with = "zenoh_namespace")]
+    #[arg(long, conflicts_with_all = ["zenoh_namespace", "connect"])]
     simulator: bool,
 
     /// Alternative repository root for local Twix version checks.
@@ -94,6 +98,13 @@ struct Arguments {
 
 impl Arguments {
     fn zenoh_config(&self) -> zenoh::Result<zenoh::Config> {
+        // An explicit router and simulator sessions must not inherit live robot endpoints.
+        if let Some(endpoint) = &self.router {
+            return ros_z::config::isolated_client_config(endpoint);
+        }
+        if self.simulator {
+            return Ok(ros_z::config::loopback_router_config());
+        }
         let mut config = self
             .config
             .as_deref()
@@ -150,7 +161,7 @@ impl TwixApp {
         if let Some(renderer) = &creation_context.wgpu_render_state {
             creation_context.egui_ctx.data_mut(|data| {
                 data.insert_temp(
-                    eframe::egui::Id::new(panels::simulator::RENDER_STATE_ID),
+                    eframe::egui::Id::unique(panels::simulator::RENDER_STATE_ID),
                     renderer.clone(),
                 )
             });
@@ -159,7 +170,10 @@ impl TwixApp {
         let graph_repaint = ObservationRepaint::graph(&backend, creation_context.egui_ctx.clone());
         if let Some(render_state) = &creation_context.wgpu_render_state {
             creation_context.egui_ctx.data_mut(|data| {
-                data.insert_temp(eframe::egui::Id::new("render_state"), render_state.clone());
+                data.insert_temp(
+                    eframe::egui::Id::unique("render_state"),
+                    render_state.clone(),
+                );
             });
         }
         if let Some(scope) = backend.transport_scope() {
@@ -410,7 +424,6 @@ fn main() -> eframe::Result<()> {
     });
     color_eyre::install().expect("failed to install color-eyre");
     setup_logger().expect("failed to setup logger");
-    let arguments = Arguments::parse();
     let zenoh_config = arguments
         .zenoh_config()
         .map_err(eframe::Error::AppCreation)?;
@@ -479,10 +492,12 @@ fn main() -> eframe::Result<()> {
                 .clone()
                 .or_else(|| creation_context.storage?.get_string("namespace"))
                 .unwrap_or_else(|| "/".to_string());
-            let backend = runtime.block_on(RobotBackend::new_scoped(
+            let backend = runtime.block_on(RobotBackend::new_configured(
                 runtime_handle.clone(),
+                arguments.router.clone(),
                 namespace,
                 transport_scope.clone(),
+                zenoh_config,
             ))?;
             Ok(Box::new(TwixApp::create(
                 creation_context,
@@ -546,6 +561,9 @@ mod tests {
         let arguments = Arguments {
             namespace: None,
             config: None,
+            router: None,
+            simulator: false,
+            zenoh_namespace: None,
             connect: vec!["not-an-endpoint".to_owned()],
             repository_root: None,
             clear: false,
@@ -567,6 +585,33 @@ mod argument_tests {
         let custom =
             Arguments::try_parse_from(["twix", "--zenoh-namespace", "custom", "/42"]).unwrap();
         assert_eq!(custom.transport_scope().unwrap().as_deref(), Some("custom"));
+    }
+
+    #[test]
+    fn simulator_and_explicit_router_ignore_live_transport_config() {
+        for args in [
+            vec!["twix", "--simulator"],
+            vec!["twix", "--simulator", "--router", "tcp/127.0.0.1:7447"],
+            vec!["twix", "--router", "tcp/127.0.0.1:7447"],
+        ] {
+            let mut arguments = Arguments::parse_from(args);
+            arguments.config = Some("missing-live-robot-config.json5".into());
+            let config = serde_json::to_value(arguments.zenoh_config().unwrap()).unwrap();
+            assert_eq!(config["scouting"]["multicast"]["enabled"], false);
+            if let Some(endpoint) = arguments.router {
+                assert_eq!(config["mode"], "client");
+                assert_eq!(
+                    config["connect"]["endpoints"],
+                    serde_json::json!([endpoint])
+                );
+            } else {
+                assert_eq!(config["mode"], "router");
+                assert_eq!(
+                    config["listen"]["endpoints"],
+                    serde_json::json!(["tcp/127.0.0.1:0"])
+                );
+            }
+        }
     }
 
     #[test]

@@ -203,20 +203,15 @@ impl RobotStack {
             layers.push(configuration.parameter_root.join("location").join(location));
         }
         layers.extend([overrides.path().to_owned(), overrides.path().join("live")]);
-        let mut builder = ContextBuilder::default()
+        let builder = scoped_transport(configuration.router.as_deref(), scope)?
             .with_clock(settings.as_ref().map_or_else(
                 || Clock::logical(Clock::wallclock().now()),
                 |settings| settings.clock.clone(),
             ))
             .with_namespace(&configuration.namespace)
             .with_parameter_layers(layers.clone());
-        if let Some(router) = &configuration.router {
-            builder = builder.with_router_endpoint(router)?;
-        }
-        // The physics worker advances this clock; the external GameController keeps wall time.
-        let context = Arc::new(builder.with_json("namespace", scope).build().await?);
-        // ROS-Z applies environment overrides after builder options. Reject a
-        // conflicting override before starting any node that can send SDK traffic.
+        let context = Arc::new(builder.build().await?);
+        // Verify transport isolation before starting nodes that send SDK traffic.
         color_eyre::eyre::ensure!(
             context
                 .session()
@@ -225,7 +220,7 @@ impl RobotStack {
                 .is_ok_and(
                     |value| serde_json::from_str::<String>(&value).ok().as_deref() == Some(scope)
                 ),
-            "ZENOH_CONFIG_OVERRIDE conflicts with the simulator transport namespace"
+            "unexpected simulator transport namespace"
         );
         let node = Arc::new(context.create_node("simulator").build().await?);
         let telemetry = if let Some((startup, owner)) = telemetry_startup {
@@ -512,14 +507,17 @@ impl RobotStack {
             .await?;
         let deadline = tokio::time::Instant::now() + duration;
         loop {
-            publisher.publish(&value).await?;
+            publisher.publish(self._node.clock().now(), &value).await?;
             if tokio::time::Instant::now() >= deadline || cancel.is_cancelled() {
                 break;
             }
             tokio::select! {_ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}, _ = cancel.cancelled() => {}}
         }
         publisher
-            .publish(&types::controller_input::ControllerInput::default())
+            .publish(
+                self._node.clock().now(),
+                &types::controller_input::ControllerInput::default(),
+            )
             .await?;
         Ok(())
     }
@@ -784,7 +782,19 @@ pub(crate) fn write_calibration(root: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn scoped_transport(router: Option<&str>, scope: &str) -> Result<ContextBuilder> {
+    let mut config = match router {
+        Some(endpoint) => ros_z::config::isolated_client_config(endpoint)
+            .map_err(|error| color_eyre::eyre::eyre!("{error}"))?,
+        None => ros_z::config::isolated_config(),
+    };
+    config
+        .insert_json5("namespace", &serde_json::to_string(scope)?)
+        .map_err(|error| color_eyre::eyre::eyre!("{error}"))?;
+    Ok(ContextBuilder::default().with_zenoh_config(config))
+}
+
 #[cfg(test)]
-pub(crate) fn scoped_transport(builder: ContextBuilder) -> ContextBuilder {
-    builder.with_json("namespace", crate::ZENOH_NAMESPACE)
+pub(crate) fn test_router() -> ContextBuilder {
+    ContextBuilder::default().with_zenoh_config(ros_z::config::loopback_router_config())
 }

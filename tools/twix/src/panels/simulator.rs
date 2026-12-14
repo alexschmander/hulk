@@ -172,7 +172,7 @@ mod enabled {
                     match result {
                         Ok(prepared) => {
                             let renderer = ui.ctx().data(|data| {
-                                data.get_temp::<RenderState>(egui::Id::new(RENDER_STATE_ID))
+                                data.get_temp::<RenderState>(egui::Id::unique(RENDER_STATE_ID))
                             });
                             if let Some(renderer) = renderer {
                                 if let Err(error) = context.backend.set_namespace(

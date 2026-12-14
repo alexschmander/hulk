@@ -3,7 +3,7 @@
 Status: implemented on `twix/motion-simulator`.
 The authorized localization, ball-filter realism and ball-search branches are squashed beneath the simulator commits.
 The camera-mount correction and sideline spawn/reset placement have been implemented separately as prerequisites.
-The [README](README.md) describes the current simulator.
+The [README](README.md) describes the current simulator. Head motion now runs inside `motion`, so the common profile launches 23 nodes per robot.
 
 ## Scope and constraints
 
@@ -47,7 +47,7 @@ Run these in every profile:
 | Responsibility | Nodes |
 | --- | --- |
 | Behavior | `behavior_node`, `search_suggestor`, `ball_state_composer`, `rule_obstacle_composer` |
-| Motion and protection | `motion`, `motion_inference`, `head_motion`, `hardware_interface`, `fall_detection`, `safe_pose_checker` |
+| Motion and protection | `motion`, `motion_inference`, `hardware_interface`, `fall_detection`, `safe_pose_checker` |
 | Raw Booster inputs and body buttons | `low_state_bridge`, `button_event_bridge`, `button_event_handler` |
 | Gamepad | `controller_handler`, using the existing controller input and behavior path |
 | Whistle | `whistle_filter` |
@@ -462,13 +462,13 @@ Each gate must pass before the next profile is presented as supported.
 
 1. **Profile assembly and lifecycle.**
    Add enum, saved settings, immutable startup configuration and node/substitute ownership.
-   Explicitly carry all 19 currently running nodes into profile 1: `behavior_node`, `ball_state_composer`, `rule_obstacle_composer`, `motion`, `motion_inference`, `head_motion`, `hardware_interface`, `fall_detection`, `safe_pose_checker`, `button_event_bridge`, `button_event_handler`, `global_parameter_provider`, `message_handler`, `message_filter`, `game_controller_filter`, `game_controller_state_filter`, `primary_state_filter`, `player_states_receiver` and `team_ball_filter`.
+   Explicitly carry all 18 currently running nodes into profile 1: `behavior_node`, `ball_state_composer`, `rule_obstacle_composer`, `motion`, `motion_inference`, `hardware_interface`, `fall_detection`, `safe_pose_checker`, `button_event_bridge`, `button_event_handler`, `global_parameter_provider`, `message_handler`, `message_filter`, `game_controller_filter`, `game_controller_state_filter`, `primary_state_filter`, `player_states_receiver` and `team_ball_filter`.
    Keep their SDK and input dependencies intact.
    Check saved-layout migration, startup cancellation, repeat start/stop, and default Twix compilation without the simulator feature.
    Keep unfinished profiles unavailable until their implementation gates pass.
 2. **Complete the profile-1 node set and shared controls.**
    Add the four missing common nodes explicitly: `low_state_bridge`, `controller_handler`, `whistle_filter` and `world_to_field_provider`.
-   Profile 1 is not complete until the 24-node common set is wired and validated; profiles 2-4 inherit it, with the controller handler shared across robots.
+   Profile 1 is not complete until the 23-node common set is wired and validated; profiles 2-4 inherit it, with the controller handler shared across robots.
    Run `led_handler` and consume and acknowledge its Booster light RPC through the unchanged hardware interface.
    Implement raw paired sensor packets, shared gamepad routing and whistle pulses.
    Remove direct sensor publishers.

@@ -580,7 +580,7 @@ impl LogsPanel {
                 })
             })
             .inner;
-        let at_bottom = output.state.offset.y + output.inner_rect.height()
+        let at_bottom = output.state.clamped_offset().y + output.inner_rect.height()
             >= output.content_size.y - row_height;
         if !at_bottom {
             let size = vec2(150.0, 28.0);
@@ -1141,12 +1141,7 @@ mod tests {
     async fn full_session_history_survives_switches_and_live_tail_limits() {
         use robot_logs::{Archive, LogRecord};
         let scope = format!("full_logs_{}", uuid::Uuid::new_v4().simple());
-        let robot_context = ros_z::context::ContextBuilder::default()
-            .with_json("namespace", &scope)
-            .with_mode("router")
-            .disable_multicast_scouting()
-            .with_connect_endpoints(std::iter::empty::<&str>())
-            .with_listen_endpoints(["tcp/127.0.0.1:0"])
+        let robot_context = crate::backend::scoped_test_context(None, &scope)
             .build()
             .await
             .unwrap();
@@ -1339,12 +1334,7 @@ mod tests {
         let scope = format!("logs_test_{}", uuid::Uuid::new_v4().simple());
         let robot_context = if remote {
             Some(
-                ros_z::context::ContextBuilder::default()
-                    .with_json("namespace", &scope)
-                    .with_mode("router")
-                    .disable_multicast_scouting()
-                    .with_connect_endpoints(std::iter::empty::<&str>())
-                    .with_listen_endpoints(["tcp/127.0.0.1:0"])
+                crate::backend::scoped_test_context(None, &scope)
                     .build()
                     .await
                     .unwrap(),
@@ -1399,7 +1389,8 @@ mod tests {
         for (publisher, message) in [(&a, "robot a"), (&b, "robot b")] {
             for sequence in 0..512 {
                 publisher
-                    .publish_with_source_time(
+                    .publish(
+                        Time::from_nanos(123),
                         &TestLog {
                             sequence,
                             level: 3,
@@ -1409,7 +1400,6 @@ mod tests {
                             simulation_time: 123,
                             wall_time: 456,
                         },
-                        Time::from_nanos(123),
                     )
                     .await
                     .unwrap();

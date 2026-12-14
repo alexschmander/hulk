@@ -31,13 +31,10 @@ async fn disabling_mcap_keeps_logs_without_subscribing_or_creating_recordings() 
             overrides,
         ];
         let context = Arc::new(
-            ContextBuilder::default()
+            ContextBuilder::isolated_for_test()
                 .with_namespace("/recording_disabled/1")
                 .with_clock(clock)
                 .with_parameter_layers(layers.clone())
-                .disable_multicast_scouting()
-                .with_connect_endpoints(std::iter::empty::<&str>())
-                .with_listen_endpoints(std::iter::empty::<&str>())
                 .build()
                 .await
                 .unwrap(),
@@ -55,7 +52,7 @@ async fn disabling_mcap_keeps_logs_without_subscribing_or_creating_recordings() 
             .await
             .unwrap();
         assert!(!publisher.has_subscribers());
-        publisher.publish(&42).await.unwrap();
+        publisher.publish(node.clock().now(), &42).await.unwrap();
         tracing::info!("Robot logs remain available without MCAP");
         assert!(telemetry.status().is_none());
         assert!(
@@ -105,13 +102,10 @@ async fn isolated_robots_capture_nested_tasks_and_record_startup_late_topics_and
             .spawn(async move {
                 let layers = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("parameters")];
                 let context = Arc::new(
-                    ContextBuilder::default()
+                    ContextBuilder::isolated_for_test()
                         .with_namespace(namespace)
                         .with_clock(logical_clock)
                         .with_parameter_layers(layers.clone())
-                        .disable_multicast_scouting()
-                        .with_listen_endpoints(["tcp/127.0.0.1:0"])
-                        .with_connect_endpoints(std::iter::empty::<&str>())
                         .build()
                         .await
                         .unwrap(),
@@ -137,7 +131,7 @@ async fn isolated_robots_capture_nested_tasks_and_record_startup_late_topics_and
                     .build()
                     .await
                     .unwrap();
-                publisher.publish(&42).await.unwrap();
+                publisher.publish(node.clock().now(), &42).await.unwrap();
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 let late_node = context.create_node("short_lived").build().await.unwrap();
                 let late = late_node
@@ -145,7 +139,7 @@ async fn isolated_robots_capture_nested_tasks_and_record_startup_late_topics_and
                     .build()
                     .await
                     .unwrap();
-                late.publish(&LateRecordingSample { value: 7 })
+                late.publish(node.clock().now(), &LateRecordingSample { value: 7 })
                     .await
                     .unwrap();
                 let optional = late_node
@@ -153,7 +147,7 @@ async fn isolated_robots_capture_nested_tasks_and_record_startup_late_topics_and
                     .build()
                     .await
                     .unwrap();
-                optional.publish(&Some(17)).await.unwrap();
+                optional.publish(node.clock().now(), &Some(17)).await.unwrap();
                 drop((late, optional, late_node));
                 // The same paused robot clock must support reading buffered startup logs.
                 let history = node.service_client::<robot_logs::ReadLogs>("logs/history")
@@ -184,14 +178,14 @@ async fn isolated_robots_capture_nested_tasks_and_record_startup_late_topics_and
     tokio::time::sleep(Duration::from_millis(80)).await;
     for (_, _, _, publisher, _, _, _) in &robots {
         publisher
-            .publish_with_source_time(&43, Time::from_nanos(99_000_000_000))
+            .publish(Time::from_nanos(99_000_000_000), &43)
             .await
             .unwrap();
     }
     tokio::time::sleep(Duration::from_millis(30)).await;
     clock.advance(Duration::from_secs(4)).unwrap();
     for (_, _, _, publisher, _, _, _) in &robots {
-        publisher.publish(&44).await.unwrap();
+        publisher.publish(clock.now(), &44).await.unwrap();
     }
     tokio::time::sleep(Duration::from_millis(30)).await;
     for (runtime, context, telemetry, publisher, path, namespace, producers) in robots {
@@ -326,15 +320,12 @@ async fn checkpoint_is_readable_while_recording_continues_and_replay_spans_segme
     let directory = tempfile::tempdir().unwrap();
     let clock = Clock::logical(Time::from_nanos(1_000_000_000));
     let context = Arc::new(
-        ContextBuilder::default()
+        ContextBuilder::isolated_for_test()
             .with_namespace("/checkpoint/1")
             .with_parameter_layers(vec![
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("parameters"),
             ])
             .with_clock(clock.clone())
-            .disable_multicast_scouting()
-            .with_connect_endpoints(std::iter::empty::<&str>())
-            .with_listen_endpoints(["tcp/127.0.0.1:0"])
             .build()
             .await
             .unwrap(),
@@ -351,7 +342,7 @@ async fn checkpoint_is_readable_while_recording_continues_and_replay_spans_segme
         .build()
         .await
         .unwrap();
-    publisher.publish(&1).await.unwrap();
+    publisher.publish(clock.now(), &1).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     let checkpoint = telemetry.recording_checkpoint().await.unwrap();
     assert_eq!(checkpoint.simulation_time, 1_000_000_000);
@@ -360,7 +351,7 @@ async fn checkpoint_is_readable_while_recording_continues_and_replay_spans_segme
     let first = std::fs::read(directory.path().join(&checkpoint.files[0])).unwrap();
     assert!(mcap::Summary::read(&first).unwrap().is_some());
     clock.advance(Duration::from_secs(1)).unwrap();
-    publisher.publish(&2).await.unwrap();
+    publisher.publish(clock.now(), &2).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     let second = telemetry.recording_checkpoint().await.unwrap();
     assert!(second.ingestion_sequence > checkpoint.ingestion_sequence);

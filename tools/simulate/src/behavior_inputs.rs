@@ -74,13 +74,13 @@ impl BehaviorInputs {
             self.obstacles.publish(&obstacles, time).await?;
         }
         self.interest
-            .publish_with_source_time(
+            .publish(
+                time,
                 &self
                     .selected_ball
                     .get_latest()
                     .and_then(|ball| *ball)
                     .map_or(point![1.0, 0.0], |b| b.position),
-                time,
             )
             .await?;
         Ok(())

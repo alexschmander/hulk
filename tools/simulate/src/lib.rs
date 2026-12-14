@@ -632,7 +632,7 @@ impl Simulator {
 
 /// Marks a paused simulation in the scene, where its stillness is otherwise ambiguous.
 fn paused_chip(ui: &Ui, rect: egui::Rect) {
-    egui::Area::new(ui.id().with("paused_chip"))
+    egui::Area::new(ui.scope_id().with("paused_chip"))
         .pivot(egui::Align2::LEFT_TOP)
         .fixed_pos(rect.left_top() + egui::vec2(10.0, 10.0))
         .constrain_to(rect)

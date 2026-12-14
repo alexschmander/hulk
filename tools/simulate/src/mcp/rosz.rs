@@ -35,11 +35,8 @@ pub(super) struct Target {
 impl Target {
     pub async fn connect(worker: Arc<Worker>, target: &Value, endpoint: &str) -> Result<Self> {
         let context = Arc::new(
-            ContextBuilder::default()
+            crate::robotics::scoped_transport(Some(endpoint), string(target, "transport_scope")?)?
                 .with_namespace(string(target, "namespace")?)
-                .with_router_endpoint(endpoint)?
-                .disable_multicast_scouting()
-                .with_json("namespace", string(target, "transport_scope")?)
                 .build()
                 .await?,
         );
@@ -364,7 +361,9 @@ pub(super) async fn write_tool(
             let mut count = 0;
             loop {
                 operation.check()?;
-                publisher.publish(&payload).await?;
+                publisher
+                    .publish(target.node.clock().now(), &payload)
+                    .await?;
                 count += 1;
                 if !repeat || Instant::now() >= deadline {
                     break;
