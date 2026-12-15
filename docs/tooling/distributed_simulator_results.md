@@ -736,8 +736,9 @@ which failed before and after those changes. Under contention, some 5v5
 series passed only six or seven trials of twelve. Failure logs included
 production inference timeouts, motion emergency stops and the shared step
 deadline. An earlier viewer comparison passed ten trials out of twelve.
-Two no-viewer trials fell below 1×. The 40 ms walk inference timeout and
-100 ms shared deadline remain in force. A clean series establishes what this
+Two no-viewer trials fell below 1×. These trials used a 40 ms walk inference
+timeout and 100 ms shared deadline. The [later recovery change](../../tools/simulate/distributed/README.md#recovering-from-a-slow-frame)
+extends the wall wait for distributed playback. A clean series establishes what this
 machine achieved under those conditions. It cannot guarantee that speed
 under unrelated CPU, storage or memory load.
 

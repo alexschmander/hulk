@@ -33,6 +33,8 @@ impl std::ops::Deref for Robotics {
     }
 }
 pub(crate) struct RobotSettings {
+    /// One server grant bounds the distributed worker's wall waits.
+    pub step_timeout: Option<std::time::Duration>,
     #[cfg(feature = "distributed")]
     pub shared_ball: Option<crate::parameters::BallParameters>,
     pub lease: Option<Arc<crate::Lease>>,
@@ -128,6 +130,7 @@ pub struct RobotStack {
     motion: ros_z::cache::Cache<MotionCommand>,
     emergency: ros_z::cache::Cache<()>,
     commands: watch::Receiver<crate::simulated_sdk::Control>,
+    step_timeout: Option<std::time::Duration>,
     failure: Mutex<Option<String>>,
 }
 
@@ -384,8 +387,9 @@ impl RobotStack {
                 .await,
             )
         });
+        let step_timeout = settings.as_ref().and_then(|settings| settings.step_timeout);
         for spec in configuration.profile.nodes() {
-            let future = (spec.run)(context.clone());
+            let future = (spec.run)(context.clone(), step_timeout);
             tasks.spawn(async move {
                 let result = future.await;
                 if let Err(error) = &result {
@@ -495,6 +499,7 @@ impl RobotStack {
             motion,
             emergency,
             commands,
+            step_timeout,
             failure: Mutex::new(None),
         })
     }
@@ -619,6 +624,7 @@ impl RobotStack {
                 self.commands.clone(),
                 previous,
                 stopped,
+                self.step_timeout,
             ))
     }
 
@@ -879,7 +885,7 @@ impl Drop for RobotStack {
 #[cfg(all(test, feature = "local"))]
 fn spawn_network(context: &Arc<Context>, tasks: &mut JoinSet<Result<()>>) {
     for spec in crate::profiles::NETWORK {
-        tasks.spawn((spec.run)(context.clone()));
+        tasks.spawn((spec.run)(context.clone(), None));
     }
 }
 

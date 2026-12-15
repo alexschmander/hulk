@@ -419,6 +419,7 @@ fn worker_held_pose_boots_and_steps_with_a_frozen_join_clock() {
             .block_on(async { crate::network::bind_team_channel() })
             .unwrap();
         let settings = RobotSettings {
+            step_timeout: Some(crate::distributed::STEP_TIMEOUT),
             shared_ball: None,
             lease: None,
             recording_directory: directory.path().join(name),

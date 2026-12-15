@@ -206,3 +206,31 @@ performed here from the physical-machine work still needed.
 - Restored the local simulator's resizable referee desk in [remote Twix](../../tools/twix/REMOTE_SIMULATOR.md#operate-and-inspect). The scoreboard, desk, player controls and badge drawing now use the same presentation code in both modes. The viewer still receives match state and sends operator commands through the existing protocol. The shared UI is absent from both headless roles.
 - Moved snapshot age to the clock details and Workers. The toolbar layout test checks six pane widths while playback, elapsed time, speed and the limiting player change. The desk test opens it with the button and with R, checks side and bottom docking, and verifies that the field regains the space on close. The WGPU test covers field framing, manual zoom, dragging and selecting the top of two overlapping badges. Each badge stays anchored to its own robot.
 - Checked native 2v2 and 5v5 sessions on isolated loopback with Xvfb and Mesa lavapipe. Resized both desk layouts, changed players, applied a penalty, released and reacquired control, and verified that a spectator could inspect players without advancing the referee. The extracted viewer (binary SHA-256 prefix `fc058b5438626b0f`) inspected H1 against the earlier server and worker packages and left the match running on disconnect. The rendered MCP smoke test passed. These checks used one machine. The physical LAN checks above remain open.
+
+## 2026-12-15 16:35 UTC
+
+- In a 5v5 Localization match the last complete tick was 2,239. O2 missed
+  the 100 ms barrier and its worker reported an actuator timeout. Its motion
+  logs also showed a walk inference timeout and a Damping request. Those
+  logs do not establish why execution stalled. Suspending O2 for 250 ms on
+  the previous release reproduced a terminal failure at the preceding tick.
+- Distributed playback now allows two seconds across the entire roster for
+  the original grant. A successful response after 100 ms is logged. The
+  worker extends its actuator and inference wall waits, keeping the logical
+  inference deadline, motor freshness checks and 2 ms integration step.
+  [Operator recovery instructions](../../tools/simulate/distributed/README.md#recovering-from-a-slow-frame)
+  cover mixed builds, interruption and terminal failures.
+- On isolated loopback the packaged 5v5 match recovered O2 on tick 2,240
+  after a 1.15 s suspension, then again after 350 ms during playback. All
+  ten original players reached tick 5,198 together. In a separate test-only
+  O2 build we slept for 1.15 s inside inference after reading the start
+  clock. The node clock stayed fixed with 40 ms remaining. Tick 2,240 took
+  1,152 ms. All ten players kept the same command generation, received
+  1,500 fresh commands each and paused at tick 3,739 with no watchdogs.
+- With MCAP enabled, 5v5 Localization passed `jitter`, `stall`, `stop_blocked`,
+  `controls` and `replacement`. A stalled worker failed at the last complete
+  snapshot and finalized reachable recordings. Stop interrupted the wait
+  after the original threshold. The 1v1 delay test passed all eight estimator
+  combinations. The separate Rust library runs passed 5 motion, 43 worker,
+  78 server, 128 local and 155 combined tests. These runs overlap. Physical
+  multi-host timing and host-specific scheduling remain unverified.

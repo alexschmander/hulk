@@ -559,10 +559,40 @@ def stall(match: LocalMatch, slot: str) -> None:
 
 
 def jitter(match: LocalMatch, slot: str) -> None:
-    """Short delays must show up in the barrier without losing any steps."""
+    """Keep one slow grant in flight, then continue with normal short delays."""
     client = match.client
-    before = client.snapshot()
+    before = client.advance(10)
     worker = match.workers[slot]
+    client.send("ResetMetrics")
+    worker.send_signal(signal.SIGSTOP)
+    try:
+        client.send({"Advance": 1})
+        time.sleep(1.15)
+    finally:
+        worker.send_signal(signal.SIGCONT)
+    recovered = client.wait(
+        lambda s: s["tick"] == before["tick"] + 1 and aligned(s),
+        5,
+        "completion of the delayed tick",
+    )
+    check(
+        players(recovered)[slot]["metrics"]["round_trip"]["max_ns"]
+        > 1_000_000_000,
+        "Suspension missed the delayed step",
+    )
+    check(not recovered["metrics"]["watchdogs"], "Delayed step timed out")
+    for key, player in players(recovered).items():
+        old = players(before)[key]
+        status = player["status"]
+        check(
+            player["instance"] == old["instance"]
+            and status["samples"] == old["status"]["samples"] + 1
+            and status["generation"] == old["status"]["generation"]
+            and player["metrics"]["command_age"]["count"] == 1
+            and status["command_sequence"] > old["status"]["command_sequence"],
+            f"Invalid sample or motor sequence after delay on {key}",
+        )
+    before = recovered
     client.send("ResetMetrics")
     client.send("Resume")
     for delay_ms in (4, 9, 15, 3, 10):
@@ -597,7 +627,8 @@ def stop_blocked(match: LocalMatch, slot: str) -> None:
     client.wait(lambda s: s["tick"] > 10)
     worker.send_signal(signal.SIGSTOP)
     try:
-        time.sleep(0.01)
+        # Stop must still interrupt the grace period after the old deadline.
+        time.sleep(0.15)
         started = time.monotonic()
         client.stop()
         check(time.monotonic() - started < 0.09, "Stop waited for watchdog")

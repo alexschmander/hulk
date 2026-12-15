@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const TIMEOUT: Duration = Duration::from_millis(100);
+const SLOW_STEP: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 struct Totals {
@@ -157,16 +157,17 @@ impl Barrier {
     }
 
     pub fn finish(&mut self, advancing: bool, stopped: &AtomicBool) -> Result<(), String> {
-        let deadline = self.sent + TIMEOUT;
+        // A slow advancing step can still finish with the original grant and a
+        // fresh packet. Never retry a grant or give each peer its own budget.
+        // Stationary edits retain their short, replaceable-slot timeout.
+        let timeout = if advancing {
+            super::STEP_TIMEOUT
+        } else {
+            SLOW_STEP
+        };
         let mut last = None;
         for peer in &self.pending {
-            let response = match peer.wait(deadline, stopped).and_then(|response| {
-                if response.received <= deadline {
-                    Ok(response)
-                } else {
-                    Err("100 ms shared step deadline exceeded".into())
-                }
-            }) {
+            let response = match peer.wait(self.sent, timeout, stopped) {
                 Ok(response) => response,
                 Err(message) if stopped.load(Ordering::Acquire) => return Err(message),
                 Err(message) if !advancing && self.initialized => {
@@ -194,6 +195,16 @@ impl Barrier {
         }
         if advancing {
             self.tick += 1;
+            if let Some((id, received)) = last {
+                let elapsed = received.saturating_duration_since(self.sent);
+                if elapsed > SLOW_STEP {
+                    eprintln!(
+                        "Recovered slow tick {} after {} ms, last reply from {id}",
+                        self.tick,
+                        elapsed.as_millis()
+                    );
+                }
+            }
             let mut totals = self.progress.totals.lock().unwrap();
             totals.physics.record(self.physics);
             totals.camera.record(self.camera);
