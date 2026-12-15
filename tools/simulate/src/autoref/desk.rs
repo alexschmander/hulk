@@ -2,8 +2,9 @@
 //! referee desk. Legality and effects stay in [`Engine`]; this module only presents them.
 use super::{
     calls::{self, Call, PENALTIES, RESTARTS},
+    clock,
     engine::{Engine, Event, Origin},
-    side,
+    halftime, side, timer_running,
 };
 use crate::{RobotId, TeamId};
 use eframe::egui::{
@@ -11,9 +12,8 @@ use eframe::egui::{
     WidgetInfo,
 };
 use egui_material_icons::icons;
-use game_controller_core::{
-    timer::{SignedDuration, Timer},
-    types::{Game, Penalty, PenaltyCall, Phase, PlayerNumber, SetPlay, Side, State},
+use game_controller_core::types::{
+    Game, Penalty, PenaltyCall, Phase, PlayerNumber, SetPlay, Side, State,
 };
 use std::time::Duration;
 
@@ -44,27 +44,6 @@ fn state_color(visuals: &egui::Visuals, game: &Game) -> Color32 {
             State::Initial | State::Finished => visuals.weak_text_color(),
         }
     }
-}
-
-fn halftime(game: &Game) -> bool {
-    (game.phase == Phase::FirstHalf && game.state == State::Finished)
-        || (game.phase == Phase::SecondHalf
-            && game.state == State::Initial
-            && game.secondary_timer.get_remaining().is_positive())
-}
-
-fn clock(remaining: SignedDuration) -> String {
-    let seconds = remaining.whole_seconds();
-    format!(
-        "{}{}:{:02}",
-        if seconds < 0 { "−" } else { "" },
-        seconds.abs() / 60,
-        seconds.abs() % 60
-    )
-}
-
-fn timer_running(timer: &Timer) -> bool {
-    matches!(timer, Timer::Started { .. })
 }
 
 /// Score, period, match clock, state and restart, followed by the match controls.

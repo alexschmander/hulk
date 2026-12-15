@@ -1,3 +1,5 @@
+pub mod viewport;
+
 use bevy::{
     camera::{ManualTextureViewHandle, RenderTarget, Viewport},
     camera_controller::pan_orbit_camera::{

@@ -8,10 +8,12 @@ use color_eyre::{
 };
 use ros_z::{prelude::*, time::Clock};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "local")]
+use std::path::Path;
 use std::{
     cell::RefCell,
     fs::File,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex, atomic::Ordering},
 };
 use tracing_subscriber::prelude::*;
@@ -70,8 +72,17 @@ impl RobotRuntime {
 }
 impl Drop for RobotRuntime {
     fn drop(&mut self) {
-        if let Some(runtime) = self.0.take() {
-            runtime.shutdown_background();
+        let Some(runtime) = self.0.take() else { return };
+        // Aborting a Tokio task cannot cancel an in-progress native ONNX
+        // load. Join the blocking pool before process exit can destroy its
+        // registries. A failed startup can drop the last owner on Tokio itself.
+        if tokio::runtime::Handle::try_current().is_ok() {
+            finalize(move || {
+                drop(runtime);
+                None
+            });
+        } else {
+            drop(runtime);
         }
     }
 }
@@ -182,6 +193,15 @@ impl Telemetry {
             .checkpoint()
             .await
     }
+    pub(crate) fn drops(&self) -> (u64, u64) {
+        let logs = self.capture.dropped.load(Ordering::Relaxed);
+        let samples = self
+            .recording
+            .as_ref()
+            .map_or(0, |recording| recording.dropped.load(Ordering::Relaxed));
+        (logs, samples)
+    }
+
     pub fn status(&self) -> Option<String> {
         if let Some(error) = self.health.get() {
             return Some(error);
@@ -193,11 +213,7 @@ impl Telemetry {
         {
             return Some("MCAP recording stopped unexpectedly".into());
         }
-        let logs = self.capture.dropped.load(Ordering::Relaxed);
-        let samples = self
-            .recording
-            .as_ref()
-            .map_or(0, |recording| recording.dropped.load(Ordering::Relaxed));
+        let (logs, samples) = self.drops();
         (logs + samples > 0)
             .then(|| format!("Dropped {logs} log entries and {samples} recording samples"))
     }
@@ -228,6 +244,7 @@ impl Telemetry {
     }
 }
 
+#[cfg(feature = "local")]
 pub fn session(configuration: &crate::Configuration, clock: &Clock) -> Result<PathBuf> {
     let root = std::env::var_os("SIMULATOR_RECORDING_ROOT")
         .map(PathBuf::from)
@@ -239,7 +256,7 @@ pub fn session(configuration: &crate::Configuration, clock: &Clock) -> Result<Pa
         .keep();
     let git = |arguments: &[&str]| {
         std::process::Command::new("git")
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .current_dir(crate::assets::simulator_root())
             .args(arguments)
             .output()
             .ok()
@@ -280,6 +297,7 @@ pub fn session(configuration: &crate::Configuration, clock: &Clock) -> Result<Pa
     Ok(directory)
 }
 
+#[cfg(feature = "local")]
 pub fn robot_directory(session: &Path, namespace: &str) -> PathBuf {
     session.join(namespace.trim_matches('/'))
 }
@@ -290,19 +308,29 @@ pub(crate) fn finalize(work: impl FnOnce() -> Option<String> + Send + 'static) {
 }
 /// Wait for outstanding recording writers. Call off the UI thread after dropping the simulator.
 pub fn finish_recordings() -> Vec<String> {
-    let handles = std::mem::take(&mut *FINALIZERS.lock().unwrap());
-    handles
-        .into_iter()
-        .filter_map(|handle| match handle.join() {
-            Ok(error) => error,
-            Err(_) => Some("Recording finalizer panicked".into()),
-        })
-        .collect()
+    let mut errors = Vec::new();
+    loop {
+        // A recorder can drop the last reference to the robot runtime while
+        // finalizing. Never hold the list lock while joining either thread.
+        let handles = std::mem::take(&mut *FINALIZERS.lock().unwrap());
+        if handles.is_empty() {
+            return errors;
+        }
+        errors.extend(
+            handles
+                .into_iter()
+                .filter_map(|handle| match handle.join() {
+                    Ok(error) => error,
+                    Err(_) => Some("Recording finalizer panicked".into()),
+                }),
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "local")]
 fn sha256(path: &Path) -> Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;

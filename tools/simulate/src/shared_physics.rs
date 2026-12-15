@@ -1,14 +1,20 @@
 //! Nonblocking panel snapshots and edits for the mutex-owned physics world.
-use super::{MujocoWorld, SimulationMode, from_mujoco};
+#[cfg(any(feature = "local", test))]
+use super::from_mujoco;
+use super::{MujocoWorld, SimulationMode};
 use bevy::prelude::*;
+#[cfg(any(feature = "local", test))]
 use mujoco_rs::prelude::MjtObj;
-use std::{
-    collections::HashMap,
-    sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
-    },
+#[cfg(feature = "distributed")]
+use parking_lot::{Mutex as WorldMutex, MutexGuard};
+#[cfg(any(feature = "local", test))]
+use std::collections::HashMap;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
 };
+#[cfg(not(feature = "distributed"))]
+use std::sync::{Mutex as WorldMutex, MutexGuard};
 
 type Edit = Box<dyn FnOnce(&mut MujocoWorld) -> Result<(), String> + Send>;
 
@@ -16,42 +22,51 @@ type Edit = Box<dyn FnOnce(&mut MujocoWorld) -> Result<(), String> + Send>;
 pub struct SharedPhysics(Arc<Shared>);
 #[derive(Default)]
 struct Shared {
-    world: Mutex<MujocoWorld>,
+    world: WorldMutex<MujocoWorld>,
+    #[cfg(feature = "distributed")]
+    waiting: std::sync::atomic::AtomicUsize,
+    #[cfg(any(feature = "local", test))]
     view: Mutex<Arc<PhysicsView>>,
+    #[cfg(any(feature = "local", test))]
     requested: AtomicBool,
     edits: Mutex<Vec<Edit>>,
     pending_edits: AtomicBool,
     error: Mutex<Option<String>>,
 }
 
+#[cfg(any(feature = "local", test))]
 pub(crate) struct PhysicsView {
     pub mode: SimulationMode,
-    #[cfg(test)]
+    #[cfg(all(feature = "local", test))]
     pub time: f64,
     bodies: HashMap<String, BodyPose>,
     objects: HashMap<Entity, BodyPose>,
 }
+#[cfg(any(feature = "local", test))]
 #[derive(Clone, Copy)]
 struct BodyPose {
     position: [f64; 3],
     rotation: [f64; 4],
 }
+#[cfg(any(feature = "local", test))]
 impl BodyPose {
     fn transform(self) -> Transform {
         from_mujoco(self.position, self.rotation)
     }
 }
+#[cfg(any(feature = "local", test))]
 impl Default for PhysicsView {
     fn default() -> Self {
         Self {
             mode: SimulationMode::Paused,
-            #[cfg(test)]
+            #[cfg(all(feature = "local", test))]
             time: 0.0,
             bodies: HashMap::new(),
             objects: HashMap::new(),
         }
     }
 }
+#[cfg(any(feature = "local", test))]
 impl PhysicsView {
     fn capture(world: &MujocoWorld) -> Self {
         let data = world.data();
@@ -73,12 +88,13 @@ impl PhysicsView {
             .collect();
         Self {
             mode: world.mode,
-            #[cfg(test)]
+            #[cfg(all(feature = "local", test))]
             time: data.time(),
             bodies,
             objects,
         }
     }
+    #[cfg(feature = "local")]
     pub fn body_pose(&self, name: &str) -> Option<Transform> {
         self.bodies.get(name).copied().map(BodyPose::transform)
     }
@@ -102,6 +118,16 @@ impl PhysicsView {
 }
 impl SharedPhysics {
     pub fn try_lock(&self) -> Option<MutexGuard<'_, MujocoWorld>> {
+        // An unpaced physics loop can repeatedly win try_lock while a blocked
+        // control thread is still waking up. Give that thread the next complete
+        // boundary, including under a continuous 16x advance.
+        #[cfg(feature = "distributed")]
+        if self.0.waiting.load(Ordering::Acquire) != 0 {
+            return None;
+        }
+        #[cfg(feature = "distributed")]
+        return self.0.world.try_lock();
+        #[cfg(not(feature = "distributed"))]
         match self.0.world.try_lock() {
             Ok(world) => Some(world),
             Err(std::sync::TryLockError::WouldBlock) => None,
@@ -110,11 +136,34 @@ impl SharedPhysics {
     }
     /// Blocking worker/headless access. Panel code uses `view` and `edit`.
     pub fn lock(&self) -> MutexGuard<'_, MujocoWorld> {
-        self.0.world.lock().unwrap()
+        #[cfg(feature = "distributed")]
+        self.0.waiting.fetch_add(1, Ordering::AcqRel);
+        let world = self.0.world.lock();
+        #[cfg(feature = "distributed")]
+        {
+            self.0.waiting.fetch_sub(1, Ordering::Release);
+            world
+        }
+        #[cfg(not(feature = "distributed"))]
+        world.unwrap()
+    }
+
+    /// Skip a display frame when the network barrier is stalled. The match
+    /// service must stay available for Stop even while physics owns the lock.
+    #[cfg(feature = "distributed")]
+    pub(crate) fn display_boundary(&self) -> Option<MutexGuard<'_, MujocoWorld>> {
+        self.0.waiting.fetch_add(1, Ordering::AcqRel);
+        let world = self
+            .0
+            .world
+            .try_lock_for(std::time::Duration::from_millis(4));
+        self.0.waiting.fetch_sub(1, Ordering::Release);
+        world
     }
 
     /// Return the last completed view immediately. A busy worker fulfills the
     /// refresh request at the end of its step, so rendering cannot starve it.
+    #[cfg(any(feature = "local", test))]
     pub(crate) fn view(&self) -> Arc<PhysicsView> {
         self.0.requested.store(true, Ordering::Release);
         if let Some(world) = self.try_lock() {
@@ -122,6 +171,10 @@ impl SharedPhysics {
         }
         self.0.view.lock().unwrap().clone()
     }
+    #[cfg(not(any(feature = "local", test)))]
+    pub(crate) fn publish_view_if_requested(&self, _: &MujocoWorld) {}
+
+    #[cfg(any(feature = "local", test))]
     pub(crate) fn publish_view_if_requested(&self, world: &MujocoWorld) {
         if self.0.requested.load(Ordering::Acquire)
             && self.0.requested.swap(false, Ordering::AcqRel)
@@ -163,6 +216,7 @@ impl SharedPhysics {
         if edits.is_empty() {
             return;
         }
+        #[cfg(any(feature = "local", test))]
         self.0.requested.store(true, Ordering::Release);
         for edit in edits {
             if let Err(error) = edit(world) {
@@ -172,18 +226,27 @@ impl SharedPhysics {
             }
         }
     }
+    #[cfg(any(feature = "local", test))]
     pub(crate) fn set_mode(&self, mode: SimulationMode) {
         self.edit(move |world| {
-            world.mode = mode;
+            match mode {
+                SimulationMode::Running => world.play(None)?,
+                SimulationMode::Paused => {
+                    world.pause();
+                }
+            }
             Ok(())
         });
     }
+    #[cfg(any(feature = "local", test))]
     pub(crate) fn toggle_mode(&self) {
         self.edit(|world| {
-            world.mode = match world.mode {
-                SimulationMode::Paused => SimulationMode::Running,
-                SimulationMode::Running => SimulationMode::Paused,
-            };
+            match world.mode {
+                SimulationMode::Paused => world.play(None)?,
+                SimulationMode::Running => {
+                    world.pause();
+                }
+            }
             Ok(())
         });
     }
@@ -202,6 +265,42 @@ impl SharedPhysics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "distributed")]
+    #[test]
+    fn a_stalled_tick_cannot_block_display_or_subsequent_control() {
+        let shared = SharedPhysics::default();
+        let world = shared.try_lock().unwrap();
+        assert!(shared.display_boundary().is_none());
+        drop(world);
+        assert!(shared.try_lock().is_some());
+        assert!(shared.display_boundary().is_some());
+    }
+    #[cfg(feature = "distributed")]
+    #[test]
+    fn a_waiting_controller_gets_the_next_free_step_boundary() {
+        let shared = SharedPhysics::default();
+        let world = shared.try_lock().unwrap();
+        std::thread::scope(|scope| {
+            let (acquired, wait) = std::sync::mpsc::channel();
+            let (release, hold) = std::sync::mpsc::channel();
+            let contender = shared.clone();
+            scope.spawn(move || {
+                let _guard = contender.lock();
+                acquired.send(()).unwrap();
+                hold.recv().unwrap();
+            });
+            while shared.0.waiting.load(Ordering::Acquire) == 0 {
+                std::thread::yield_now();
+            }
+            drop(world);
+            assert!(shared.try_lock().is_none());
+            wait.recv_timeout(std::time::Duration::from_secs(1))
+                .unwrap();
+            release.send(()).unwrap();
+        });
+        assert!(shared.try_lock().is_some());
+    }
+
     #[test]
     fn concurrent_edits_are_not_lost_while_draining() {
         use std::sync::atomic::AtomicUsize;

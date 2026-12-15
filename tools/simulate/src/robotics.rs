@@ -4,7 +4,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use bevy::prelude::Resource;
 use color_eyre::Result;
 use ros_z::{
     parameter::NodeParameters,
@@ -19,27 +18,13 @@ use types::{
 use crate::{
     observations::Frame, parameters::SimulatorParameters, profiles::Profile, robot_io::Observation,
 };
-#[cfg(test)]
+#[cfg(any(all(test, feature = "local"), feature = "distributed"))]
 use types::time_wrapper::TimeWrapper;
 
-#[derive(Clone)]
-pub struct Configuration {
-    pub referee: crate::RefereeMode,
-    pub competition: crate::Competition,
-    pub parameter_root: PathBuf,
-    pub model_directory: PathBuf,
-    pub router: Option<String>,
-    pub namespace: String,
-    pub location: Option<String>,
-    pub robot_count: u8,
-    pub opponent_count: u8,
-    pub field_configuration: Option<crate::FieldConfiguration>,
-    pub profile: Profile,
-    /// Overrides the recording parameter for this session; None uses the parameter layers.
-    pub mcap_enabled: Option<bool>,
-}
+pub use crate::Configuration;
 
-#[derive(Resource, Clone)]
+#[cfg_attr(feature = "local", derive(bevy::prelude::Resource))]
+#[derive(Clone)]
 pub struct Robotics(Arc<RobotStack>);
 impl std::ops::Deref for Robotics {
     type Target = RobotStack;
@@ -48,6 +33,8 @@ impl std::ops::Deref for Robotics {
     }
 }
 pub(crate) struct RobotSettings {
+    #[cfg(feature = "distributed")]
+    pub shared_ball: Option<crate::parameters::BallParameters>,
     pub lease: Option<Arc<crate::Lease>>,
     pub recording_directory: PathBuf,
     pub default_away: bool,
@@ -70,6 +57,13 @@ impl Robotics {
             serde_json::to_vec_pretty(&serde_json::json!({
                 "namespace": configuration.namespace, "transport_scope": settings.scope,
                 "player": settings.player, "profile": configuration.profile,
+                "node_groups": configuration.profile.node_groups().map(|group| serde_json::json!({
+                    "name": group.label, "nodes": group.nodes.iter().map(|node| node.name).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+                "supplied_inputs": crate::profiles::REFERENCES.iter()
+                    .filter(|reference| reference.production(configuration.profile).is_some())
+                    .map(|reference| serde_json::json!({"topic": reference.topic, "meaning": reference.meaning}))
+                    .collect::<Vec<_>>(),
                 "spawn_simulation_time": settings.clock.now().as_nanos(),
             }))?,
         )?;
@@ -93,7 +87,7 @@ impl Robotics {
         let stack = task.await??;
         Ok(Self(Arc::new(stack)))
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "local"))]
     pub async fn new(runtime: Handle, configuration: Configuration) -> Result<Self> {
         Ok(Self(Arc::new(
             RobotStack::new(runtime, configuration, None, None).await?,
@@ -116,6 +110,8 @@ pub struct RobotStack {
     pub profile: Profile,
     whistle: watch::Sender<Option<Time>>,
     frames: watch::Sender<Option<Frame>>,
+    #[cfg(feature = "distributed")]
+    published_frame: watch::Receiver<(u64, u64)>,
     body: crate::reference::BodyReferences,
     detection_demand: crate::demand::Demand,
     sensors: tokio::sync::Mutex<crate::sensors::Sensors>,
@@ -124,7 +120,7 @@ pub struct RobotStack {
     pub inference: ros_z::cache::Cache<motion_inference::node::Status>,
     pub safe_pose: ros_z::cache::Cache<bool>,
     pub(crate) posture: ros_z::cache::Cache<types::fall_detection::FallDetection>,
-    #[cfg(test)]
+    #[cfg(all(test, feature = "local"))]
     pub field: ros_z::cache::Cache<types::field_dimensions::FieldDimensions>,
     default_away: bool,
     game: Arc<ros_z::cache::Cache<FilteredGameControllerState>>,
@@ -156,6 +152,18 @@ impl RobotStack {
             std::fs::write(
                 overrides.path().join("simulator_recording.json5"),
                 serde_json::to_vec(&serde_json::json!({"mcap_enabled": enabled}))?,
+            )?;
+        }
+        #[cfg(feature = "distributed")]
+        if let Some(ball) = settings
+            .as_ref()
+            .and_then(|settings| settings.shared_ball.as_ref())
+        {
+            ball.validate()
+                .map_err(|error| color_eyre::eyre::eyre!(error))?;
+            std::fs::write(
+                overrides.path().join("simulator.json5"),
+                serde_json::to_vec(&serde_json::json!({"ball": ball}))?,
             )?;
         }
         write_calibration(overrides.path())?;
@@ -197,7 +205,7 @@ impl RobotStack {
             .map_or(crate::ZENOH_NAMESPACE, |settings| settings.scope.as_str());
         let mut layers = vec![
             configuration.parameter_root.join("base"),
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("parameters"),
+            crate::assets::simulator_root().join("parameters"),
         ];
         if let Some(location) = &configuration.location {
             layers.push(configuration.parameter_root.join("location").join(location));
@@ -319,7 +327,7 @@ impl RobotStack {
             })
             .build()
             .await?;
-        #[cfg(test)]
+        #[cfg(all(test, feature = "local"))]
         let field = node
             .subscriber("field_dimensions")
             .qos(QosProfile {
@@ -395,6 +403,8 @@ impl RobotStack {
             )
         });
         let (frames, mut receiver) = watch::channel::<Option<Frame>>(None);
+        #[cfg(feature = "distributed")]
+        let (frame_ack, published_frame) = watch::channel((0, 0));
         let game_cache = game.clone();
         tasks.spawn(async move {
             let result = async {
@@ -427,6 +437,8 @@ impl RobotStack {
                         )
                         .await?;
                     camera_inputs.publish(&frame).await?;
+                    #[cfg(feature = "distributed")]
+                    frame_ack.send_replace((frame.sequence, camera_inputs.skipped_frames()));
                 }
             }
             .await;
@@ -466,6 +478,8 @@ impl RobotStack {
             default_away,
             whistle,
             frames,
+            #[cfg(feature = "distributed")]
+            published_frame,
             body,
             detection_demand,
             sensors: tokio::sync::Mutex::new(sensors),
@@ -474,7 +488,7 @@ impl RobotStack {
             inference,
             safe_pose,
             posture,
-            #[cfg(test)]
+            #[cfg(all(test, feature = "local"))]
             field,
             game,
             game_state,
@@ -494,6 +508,7 @@ impl RobotStack {
         Ok(serde_json::to_value(checkpoint)?)
     }
 
+    #[cfg(feature = "local")]
     pub(crate) async fn controller_input(
         &self,
         value: types::controller_input::ControllerInput,
@@ -555,7 +570,7 @@ impl RobotStack {
         if let Some(failure) = &*self.failure.lock().unwrap() {
             return failure.clone();
         }
-        if self.emergency.get_latest().is_some() {
+        if self.emergency_stopped() {
             return "Emergency stop. Restart the simulator to clear it.".into();
         }
         if !self.ready() {
@@ -633,6 +648,7 @@ impl RobotStack {
         )
     }
 
+    #[cfg(feature = "local")]
     pub fn led_color(&self) -> Option<booster::LedColor> {
         self.commands.borrow().led
     }
@@ -643,7 +659,11 @@ impl RobotStack {
         })
     }
 
-    pub(crate) fn last_motion_command_time(&self) -> Option<Time> {
+    pub(crate) fn emergency_stopped(&self) -> bool {
+        self.emergency.get_latest().is_some()
+    }
+
+    pub(crate) fn behavior_stamp(&self) -> Option<Time> {
         self.motion.latest_stamp()
     }
 
@@ -655,14 +675,19 @@ impl RobotStack {
     }
 
     pub fn button_event(&self, button: i32, event: booster::ButtonEventType) -> Result<()> {
-        self.runtime.block_on(crate::buttons::publish(
-            self.context.session(),
-            button,
-            event,
-        ))
+        self.runtime
+            .block_on(self.publish_button_event(button, event))
     }
 
-    #[cfg(test)]
+    pub(crate) async fn publish_button_event(
+        &self,
+        button: i32,
+        event: booster::ButtonEventType,
+    ) -> Result<()> {
+        crate::buttons::publish(self.context.session(), button, event).await
+    }
+
+    #[cfg(all(test, feature = "local"))]
     pub(crate) fn node(&self) -> &Arc<Node> {
         &self._node
     }
@@ -710,6 +735,103 @@ impl RobotStack {
     }
 }
 
+#[cfg(feature = "distributed")]
+pub(crate) type FrameGeometry = Subscriber<TimeWrapper<types::camera_geometry::CameraGeometry>>;
+
+#[cfg(feature = "distributed")]
+impl RobotStack {
+    /// Only a network worker needs to synchronize the synthetic frame with
+    /// geometry derived asynchronously from the raw serial sample.
+    pub(crate) fn frame_geometry(&self) -> Result<Option<FrameGeometry>> {
+        if !self.profile.body_state() || !(self.profile.filtering() || self.profile.localization())
+        {
+            return Ok(None);
+        }
+        let updates = self.runtime.block_on(
+            self._node
+                .subscriber("camera_geometry")
+                .queue_capacity(std::num::NonZeroUsize::MIN)
+                // This subscriber needs only the most recent body timestamp
+                // at camera cadence. Production consumers keep their own queues.
+                .queue_overflow_reporting(QueueOverflowReporting::Silent)
+                .build(),
+        )?;
+        Ok(Some(updates))
+    }
+
+    pub(crate) fn router_connected(&self) -> bool {
+        use zenoh::Wait;
+        self.context.session().info().routers_zid().wait().count() == 1
+    }
+
+    pub(crate) fn localized(&self) -> Option<bool> {
+        self.readiness.localized(self.now())
+    }
+
+    pub(crate) fn estimate(
+        &self,
+    ) -> Option<(
+        Time,
+        linear_algebra::Isometry3<coordinate_systems::Robot, coordinate_systems::Field>,
+    )> {
+        self.readiness.estimate()
+    }
+
+    pub(crate) fn filtered_game(&self) -> Option<Arc<FilteredGameControllerState>> {
+        self.game.get_latest()
+    }
+
+    pub(crate) fn raw_game(
+        &self,
+    ) -> Option<Arc<Option<types::game_controller_state::GameControllerState>>> {
+        self.game_state.get_latest()
+    }
+
+    pub(crate) fn recording_drops(&self) -> (u64, u64) {
+        self.telemetry
+            .as_ref()
+            .map_or((0, 0), |recorder| recorder.drops())
+    }
+
+    /// The local UI can pipeline frame publication. A worker must finish the frame
+    /// paired with this body before acknowledging a pause or the final step.
+    pub(crate) fn publish_and_confirm_frame(
+        &self,
+        frame: Frame,
+        geometry: Option<&FrameGeometry>,
+    ) -> Result<u64> {
+        let sequence = frame.sequence;
+        let mut completed = self.published_frame.clone();
+        self.runtime.block_on(async move {
+            // The first frame supplies camera_info to the real calculator.
+            // Thereafter give the serial bridge and kinematics a chance to
+            // finish before field association and VO read their camera caches.
+            // A missing estimator output must never require another clock grant.
+            if let Some(geometry) = geometry
+                && completed.borrow().0 != 0
+            {
+                let ready = async {
+                    while geometry.recv().await?.time < frame.time {}
+                    Ok::<_, ros_z::Error>(())
+                };
+                if let Ok(result) =
+                    tokio::time::timeout(std::time::Duration::from_millis(2), ready).await
+                {
+                    result?;
+                }
+            }
+            self.publish_frame(frame);
+            let result = tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                completed.wait_for(|(published, _)| *published >= sequence),
+            )
+            .await??;
+            color_eyre::eyre::ensure!(result.0 == sequence, "Camera publication overtook sample");
+            Ok(result.1)
+        })
+    }
+}
+
 impl Drop for RobotStack {
     fn drop(&mut self) {
         let mut tasks = std::mem::take(self.tasks.get_mut().unwrap());
@@ -754,14 +876,14 @@ impl Drop for RobotStack {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "local"))]
 fn spawn_network(context: &Arc<Context>, tasks: &mut JoinSet<Result<()>>) {
     for spec in crate::profiles::NETWORK {
         tasks.spawn((spec.run)(context.clone()));
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "local"))]
 #[path = "network_tests.rs"]
 mod network_tests;
 

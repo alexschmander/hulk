@@ -1,0 +1,16 @@
+version = 1
+
+[match]
+location = "hsl_middle"
+profile = "motion_behavior"
+competition = "middle"
+referee = "automatic"
+speed = 1
+record_mcap = false
+
+[placement]
+local = ["hulks/1", "hulks/3", "opponents/1"]
+
+[build]
+default = "reference"
+"hulks/3" = "workspace"

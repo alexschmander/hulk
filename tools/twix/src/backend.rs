@@ -62,7 +62,7 @@ impl RobotBackend {
         Self::new_scoped(runtime_handle, router, namespace, None).await
     }
 
-    #[cfg(any(test, feature = "simulator"))]
+    #[cfg(any(test, feature = "simulator", feature = "remote-simulator"))]
     pub async fn new_scoped(
         runtime_handle: Handle,
         router: Option<String>,

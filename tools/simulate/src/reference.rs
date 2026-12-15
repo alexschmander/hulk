@@ -152,6 +152,113 @@ mod demand_tests {
         context.shutdown().unwrap();
     }
 
+    #[cfg(feature = "distributed")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn staged_and_active_h3_isolate_sdk_commands_and_wildcard_truth_demand() {
+        use crate::simulated_sdk;
+        use booster::{LowCommand, MotorCommand, RobotMode, RpcReqMsg};
+        use simulator_protocol::{robot_id, scope};
+
+        let router = crate::robotics::test_router().build().await.unwrap();
+        let endpoint = router.session().info().locators().await[0].to_string();
+        let h3 = robot_id("/hulks/3").unwrap();
+        let connect = |instance: &str| {
+            crate::robotics::scoped_transport(Some(&endpoint), &scope(h3, instance))
+                .unwrap()
+                .with_namespace("/hulks/3")
+                .build()
+        };
+        let old_id = uuid::Uuid::new_v4().to_string();
+        let new_id = uuid::Uuid::new_v4().to_string();
+        let old = connect(&old_id).await.unwrap();
+        let new = connect(&new_id).await.unwrap();
+        let observer = connect(&old_id).await.unwrap();
+        let mut controls = vec![];
+        let mut tasks = vec![];
+        let mut references = vec![];
+        for context in [&old, &new] {
+            let node = context.create_node("simulator").build().await.unwrap();
+            references.push(
+                Reference::<u64>::with_production(&node, "remote", false)
+                    .await
+                    .unwrap(),
+            );
+            let (mut control, task) =
+                simulated_sdk::start(&tokio::runtime::Handle::current(), context)
+                    .await
+                    .unwrap();
+            let request = RpcReqMsg {
+                uuid: "same-request-id".into(),
+                header: r#"{"api_id":2000}"#.into(),
+                body: r#"{"mode":3}"#.into(),
+            };
+            let bytes = cdr::serialize::<_, _, cdr::CdrLe>(&request, cdr::Infinite).unwrap();
+            context
+                .session()
+                .put("rt/LocoApiTopicReq", bytes)
+                .await
+                .unwrap();
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                control.wait_for(|c| c.mode == RobotMode::Custom),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            controls.push(control);
+            tasks.push(task);
+        }
+        let wildcard = observer
+            .session()
+            .declare_subscriber("rt/hulks/3/ground_truth/**")
+            .await
+            .unwrap();
+        matching(&references[0].demand, true).await;
+        assert!(
+            !references[1].needed(),
+            "old viewer subscribed to staged H3"
+        );
+        let command = LowCommand {
+            motor_commands: vec![
+                MotorCommand {
+                    kp: 40.0,
+                    ..Default::default()
+                };
+                22
+            ],
+            ..Default::default()
+        };
+        let bytes = cdr::serialize::<_, _, cdr::CdrLe>(&command, cdr::Infinite).unwrap();
+        new.session().put("rt/joint_ctrl", bytes).await.unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            controls[1].wait_for(|c| c.command_sequence() == 1),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(100),
+                controls[0].wait_for(|c| c.command.is_some())
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(controls[0].borrow().command_sequence(), 0);
+        drop(wildcard);
+        matching(&references[0].demand, false).await;
+        drop(references);
+        for task in tasks {
+            task.abort();
+            let _ = task.await;
+        }
+        observer.shutdown().unwrap();
+        old.shutdown().unwrap();
+        new.shutdown().unwrap();
+        router.shutdown().unwrap();
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn scoped_remote_observers_start_and_stop_truth_through_a_router() {
         let router = crate::robotics::test_router().build().await.unwrap();

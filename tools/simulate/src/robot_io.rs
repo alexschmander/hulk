@@ -1,9 +1,17 @@
 //! Robot-facing measurements and serial joint control, independent of rendering and ROS-Z.
-use booster::{CommandType, ImuState, LowCommand, LowState, MotorState};
-use color_eyre::eyre::{Result, ensure, eyre};
+use booster::{CommandType, LowCommand, LowState};
+#[cfg(feature = "physics")]
+use booster::{ImuState, MotorState};
+#[cfg(feature = "physics")]
+use color_eyre::eyre::eyre;
+use color_eyre::eyre::{Result, ensure};
 use coordinate_systems::{Ground, Robot};
-use linear_algebra::{Isometry3, vector};
+use linear_algebra::Isometry3;
+#[cfg(any(feature = "physics", test))]
+use linear_algebra::vector;
+#[cfg(feature = "physics")]
 use mujoco_rs::prelude::{MjData, MjModel, MjtObj};
+#[cfg(feature = "physics")]
 use nalgebra::{Matrix3, Quaternion, Translation3, UnitQuaternion};
 use projection::camera_matrix::CameraMatrix;
 
@@ -34,14 +42,17 @@ pub(crate) const JOINTS: [&str; 22] = [
     "Right_Ankle_Roll",
 ];
 
+#[cfg(feature = "physics")]
 pub(crate) type Data = MjData<Box<MjModel>>;
 
 /// Ground contact forces are shared by every robot's support-foot measurement.
+#[cfg(feature = "physics")]
 #[derive(Default)]
 pub(crate) struct GroundContacts {
     touching: Vec<bool>,
 }
 
+#[cfg(feature = "physics")]
 impl GroundContacts {
     pub fn update(&mut self, data: &Data) {
         self.touching.resize(data.xpos().len(), false);
@@ -63,9 +74,11 @@ impl GroundContacts {
     }
 }
 
+#[cfg(feature = "physics")]
 pub struct RobotBinding {
     joints: Vec<(usize, usize, usize)>, // position address, velocity address, actuator
     trunk: usize,
+    root_velocity: usize,
     head: usize,
     feet: [usize; 2],
     camera: usize,
@@ -76,9 +89,13 @@ pub struct RobotBinding {
     acceleration: usize,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "distributed", derive(serde::Serialize, serde::Deserialize))]
 pub struct Observation {
     pub robot_to_world: nalgebra::Isometry3<f32>,
+    // Only the ray caster on the physics host uses this private MuJoCo index.
+    #[cfg(feature = "physics")]
+    #[cfg_attr(feature = "distributed", serde(skip))]
     pub camera_housing: usize,
     pub camera_to_world: nalgebra::Isometry3<f32>,
     pub ground_to_world: nalgebra::Isometry3<f32>,
@@ -89,6 +106,7 @@ pub struct Observation {
     pub camera_matrix: CameraMatrix,
 }
 
+#[cfg(any(feature = "physics", test))]
 impl Observation {
     pub fn stationary(&mut self) {
         for motor in &mut self.low_state.motor_state_serial {
@@ -101,6 +119,39 @@ impl Observation {
     }
 }
 
+pub(crate) fn validate_command(command: &LowCommand) -> Result<()> {
+    ensure!(
+        command.command_type == CommandType::Serial,
+        "only serial joint commands are supported"
+    );
+    ensure!(
+        command.motor_commands.len() == 22,
+        "expected 22 motor commands"
+    );
+    for motor in &command.motor_commands {
+        ensure!(
+            motor.command_type == CommandType::Serial,
+            "motor command must use serial coordinates"
+        );
+        ensure!(
+            [
+                motor.position,
+                motor.velocity,
+                motor.torque,
+                motor.kp,
+                motor.kd,
+                motor.weight
+            ]
+            .iter()
+            .all(|v| v.is_finite()),
+            "non-finite motor command"
+        );
+        ensure!(motor.kp >= 0.0 && motor.kd >= 0.0, "negative motor gains");
+    }
+    Ok(())
+}
+
+#[cfg(feature = "physics")]
 impl RobotBinding {
     pub fn new(data: &Data, prefix: &str) -> Result<Self> {
         let model = data.model();
@@ -173,6 +224,7 @@ impl RobotBinding {
             ],
             joints,
             trunk: id(MjtObj::mjOBJ_BODY, "Trunk")?,
+            root_velocity: model.jnt_dofadr()[id(MjtObj::mjOBJ_JOINT, "world_joint")?] as usize,
             head: id(MjtObj::mjOBJ_BODY, "Head_2")?,
             feet: [
                 id(MjtObj::mjOBJ_BODY, "left_foot_link")?,
@@ -184,38 +236,6 @@ impl RobotBinding {
             gyro: sensor("angular-velocity")?,
             acceleration: sensor("accelerometer")?,
         })
-    }
-
-    pub fn validate_command(command: &LowCommand) -> Result<()> {
-        ensure!(
-            command.command_type == CommandType::Serial,
-            "only serial joint commands are supported"
-        );
-        ensure!(
-            command.motor_commands.len() == 22,
-            "expected 22 motor commands"
-        );
-        for motor in &command.motor_commands {
-            ensure!(
-                motor.command_type == CommandType::Serial,
-                "motor command must use serial coordinates"
-            );
-            ensure!(
-                [
-                    motor.position,
-                    motor.velocity,
-                    motor.torque,
-                    motor.kp,
-                    motor.kd,
-                    motor.weight
-                ]
-                .iter()
-                .all(|v| v.is_finite()),
-                "non-finite motor command"
-            );
-            ensure!(motor.kp >= 0.0 && motor.kd >= 0.0, "negative motor gains");
-        }
-        Ok(())
     }
 
     pub fn apply(&self, data: &mut Data, command: Option<&LowCommand>) {
@@ -249,9 +269,11 @@ impl RobotBinding {
         {
             data.qpos_mut()[q] = f64::from(position);
             data.qvel_mut()[v] = 0.0;
+            data.qacc_warmstart_mut()[v] = 0.0;
             data.ctrl_mut()[actuator] = 0.0;
         }
-        data.qacc_warmstart_mut().fill(0.0);
+        // A paused replacement must leave every other body's solver state intact.
+        data.qacc_warmstart_mut()[self.root_velocity..self.root_velocity + 6].fill(0.0);
         data.forward();
     }
 
@@ -381,6 +403,7 @@ impl RobotBinding {
     }
 }
 
+#[cfg(feature = "physics")]
 fn quaternion(q: &[f64]) -> UnitQuaternion<f32> {
     UnitQuaternion::new_normalize(Quaternion::new(
         q[0] as f32,
@@ -390,10 +413,12 @@ fn quaternion(q: &[f64]) -> UnitQuaternion<f32> {
     ))
 }
 
+#[cfg(feature = "physics")]
 fn body_pose(data: &Data, id: usize) -> nalgebra::Isometry3<f32> {
     body_transform(data.xpos()[id], data.xquat()[id])
 }
 
+#[cfg(feature = "physics")]
 pub(crate) fn body_transform(position: [f64; 3], rotation: [f64; 4]) -> nalgebra::Isometry3<f32> {
     nalgebra::Isometry3::from_parts(
         Translation3::from(nalgebra::Vector3::from(position.map(|v| v as f32))),
@@ -401,6 +426,7 @@ pub(crate) fn body_transform(position: [f64; 3], rotation: [f64; 4]) -> nalgebra
     )
 }
 
+#[cfg(feature = "physics")]
 pub(crate) fn ground_pose(
     robot_to_world: nalgebra::Isometry3<f32>,
     left: [f64; 3],
@@ -418,7 +444,7 @@ pub(crate) fn ground_pose(
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "physics"))]
 pub(crate) mod tests {
     use super::*;
     use booster::JointsMotorState;
@@ -567,7 +593,7 @@ pub(crate) mod tests {
             kd: 2.0,
             weight: 1.0,
         };
-        RobotBinding::validate_command(&command).unwrap();
+        validate_command(&command).unwrap();
         binding.apply(&mut data, Some(&command));
         assert!((data.ctrl()[actuator] - 3.0).abs() < 1e-6);
         data.step();
@@ -626,14 +652,14 @@ pub(crate) mod tests {
     #[test]
     fn rejects_wrong_coordinates_lengths_and_nonfinite_commands() {
         let mut command = LowCommand::default();
-        assert!(RobotBinding::validate_command(&command).is_err());
+        assert!(validate_command(&command).is_err());
         command.motor_commands = vec![booster::MotorCommand::default(); 22];
-        assert!(RobotBinding::validate_command(&command).is_ok());
+        assert!(validate_command(&command).is_ok());
         command.command_type = CommandType::Parallel;
-        assert!(RobotBinding::validate_command(&command).is_err());
+        assert!(validate_command(&command).is_err());
         command.command_type = CommandType::Serial;
         command.motor_commands[3].position = f32::NAN;
-        assert!(RobotBinding::validate_command(&command).is_err());
+        assert!(validate_command(&command).is_err());
     }
 
     #[test]

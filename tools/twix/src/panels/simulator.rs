@@ -1,7 +1,84 @@
 pub const RENDER_STATE_ID: &str = "twix_render_state";
 
 #[cfg(feature = "simulator")]
-pub use enabled::SimulatorPanel;
+pub use enabled::SimulatorPanel as LocalPanel;
+
+#[cfg(not(feature = "remote-simulator"))]
+pub use LocalPanel as SimulatorPanel;
+
+#[cfg(feature = "remote-simulator")]
+mod viewer;
+
+#[cfg(feature = "remote-simulator")]
+pub struct SimulatorPanel {
+    local: LocalPanel,
+    viewer: Option<viewer::Viewer>,
+}
+
+#[cfg(feature = "remote-simulator")]
+impl SimulatorPanel {
+    #[cfg(feature = "simulator")]
+    pub fn select_robot(&mut self, number: Option<simulate::RobotId>) {
+        self.local.select_robot(number);
+    }
+
+    pub fn on_hidden(&mut self) {
+        if let Some(viewer) = &mut self.viewer {
+            viewer.cancel_inputs();
+        }
+    }
+
+    pub fn detach(&mut self) {
+        self.viewer = None;
+    }
+}
+
+#[cfg(feature = "remote-simulator")]
+impl crate::panel::Panel for SimulatorPanel {
+    const STORAGE_ID: &'static str = LocalPanel::STORAGE_ID;
+    const DISPLAY_NAME: &'static str = LocalPanel::DISPLAY_NAME;
+    const ICON: &'static str = LocalPanel::ICON;
+
+    fn new(context: crate::panel::PanelCreationContext<'_>) -> Self {
+        Self {
+            local: LocalPanel::new(context),
+            viewer: None,
+        }
+    }
+
+    fn header_ui(&mut self, ui: &mut eframe::egui::Ui, context: crate::panel::PanelUiContext<'_>) {
+        if self.viewer.is_none()
+            && let Some(session) = crate::remote::Session::get(ui.ctx())
+        {
+            self.viewer = Some(viewer::Viewer::new(session));
+        }
+        if let Some(viewer) = &mut self.viewer {
+            viewer.header(ui, context.backend);
+        } else {
+            self.local.header_ui(ui, context);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut eframe::egui::Ui, context: crate::panel::PanelUiContext<'_>) {
+        if let Some(viewer) = &mut self.viewer {
+            viewer.ui(ui, context.backend);
+        } else {
+            self.local.ui(ui, context);
+        }
+    }
+
+    fn toggle_pause(&mut self) {
+        if let Some(viewer) = &mut self.viewer {
+            viewer.toggle_pause();
+        } else {
+            self.local.toggle_pause();
+        }
+    }
+
+    fn save(&self) -> serde_json::Value {
+        self.local.save()
+    }
+}
 
 #[cfg(feature = "simulator")]
 mod enabled {
@@ -575,6 +652,7 @@ mod enabled {
         }
     }
 }
+#[cfg(any(feature = "simulator", not(feature = "remote-simulator")))]
 fn launch_hint(ui: &mut eframe::egui::Ui, reason: &str) {
     use eframe::egui::RichText;
     ui.vertical_centered(|ui| {
@@ -593,10 +671,10 @@ fn launch_hint(ui: &mut eframe::egui::Ui, reason: &str) {
 }
 
 #[cfg(not(feature = "simulator"))]
-pub struct SimulatorPanel(serde_json::Value);
+pub struct LocalPanel(serde_json::Value);
 
 #[cfg(not(feature = "simulator"))]
-impl crate::panel::Panel for SimulatorPanel {
+impl crate::panel::Panel for LocalPanel {
     const STORAGE_ID: &'static str = "motion_simulator";
     const DISPLAY_NAME: &'static str = "Simulator";
     const ICON: &'static str = egui_material_icons::icons::ICON_SPORTS_SOCCER.codepoint;
@@ -604,8 +682,16 @@ impl crate::panel::Panel for SimulatorPanel {
         Self(context.value.cloned().unwrap_or_default())
     }
     fn ui(&mut self, ui: &mut eframe::egui::Ui, _: crate::panel::PanelUiContext<'_>) {
-        launch_hint(ui, "This Twix build has no simulator.");
-        ui.code("pepsi install twix --features simulator");
+        #[cfg(feature = "remote-simulator")]
+        {
+            ui.label("Use Settings → Simulator to attach to a running match, or launch Twix with");
+            ui.code("twix --connect-simulator HOST:PORT /hulks/1");
+        }
+        #[cfg(not(feature = "remote-simulator"))]
+        {
+            launch_hint(ui, "This Twix build has no simulator.");
+            ui.code("pepsi install twix --features simulator");
+        }
     }
     fn save(&self) -> serde_json::Value {
         self.0.clone()

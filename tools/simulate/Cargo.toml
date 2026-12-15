@@ -5,96 +5,180 @@ edition.workspace = true
 license.workspace = true
 homepage.workspace = true
 
+[features]
+default = ["local"]
+local = [
+  "physics",
+  "robot",
+  "bevy/3d_bevy_render",
+  "bevy/png",
+  "bevy/mesh_picking",
+  "mujoco-rs/renderer",
+  "dep:base64",
+  "dep:controller_handler",
+  "dep:eframe",
+  "dep:egui_bevy",
+  "dep:egui_material_icons",
+  "dep:font8x8",
+  "dep:image",
+  "dep:jsonschema",
+  "dep:memmap2",
+  "dep:rmcp",
+  "dep:ros-z-debug",
+]
+physics = [
+  "dep:bevy",
+  "dep:bytes",
+  "dep:enum-map",
+  "dep:game_controller_autoreferee",
+  "dep:game_controller_core",
+  "dep:game_controller_msgs",
+  "dep:mujoco-rs",
+  "dep:rayon",
+  "dep:serde_yaml",
+]
+robot = [
+  "dep:ball_filter",
+  "dep:ball_state_composer",
+  "dep:behavior_node",
+  "dep:button_event_bridge",
+  "dep:button_event_handler",
+  "dep:camera_matrix_calculator",
+  "dep:cdr",
+  "dep:fall_detection",
+  "dep:field_mark_association",
+  "dep:game_controller_filter",
+  "dep:game_controller_state_filter",
+  "dep:global_parameter_provider",
+  "dep:ground_provider",
+  "dep:hardware_interface",
+  "dep:kinematics_provider",
+  "dep:led_handler",
+  "dep:localization-2d",
+  "dep:localization-3d",
+  "dep:low_state_bridge",
+  "dep:mcap",
+  "dep:message_filter",
+  "dep:message_handler",
+  "dep:motion",
+  "dep:motion_inference",
+  "dep:obstacle_filter",
+  "dep:odometry",
+  "dep:ort",
+  "dep:player_states_receiver",
+  "dep:primary_state_filter",
+  "dep:rand",
+  "dep:rand_distr",
+  "dep:robot_logs",
+  "dep:ros-z-protocol",
+  "dep:ros-z-schema",
+  "dep:ros-z-streams",
+  "dep:ros2",
+  "dep:rule_obstacle_composer",
+  "dep:safe_pose_checker",
+  "dep:search_suggestor",
+  "dep:support_foot_estimator",
+  "dep:team_ball_filter",
+  "dep:visual_kick_ball_selector",
+  "dep:whistle_filter",
+  "dep:world_to_field_provider",
+]
+distributed = [
+  "dep:clap",
+  "dep:parking_lot",
+  "dep:toml",
+]
+
 [dependencies]
-ball_filter = { workspace = true }
-ball_state_composer = { workspace = true }
-base64 = "0.22"
-behavior_node = { workspace = true }
-bevy = { workspace = true, features = [
-  "3d_bevy_render",
-  "png",
-  "mesh_picking",
-] }
+simulator-protocol = { workspace = true }
+bincode = { workspace = true }
+clap = { optional = true, workspace = true }
+toml = { optional = true, workspace = true }
+ball_filter = { optional = true, workspace = true }
+ball_state_composer = { optional = true, workspace = true }
+base64 = { version = "0.22", optional = true }
+behavior_node = { optional = true, workspace = true }
+bevy = { optional = true, workspace = true }
 booster = { workspace = true }
-button_event_bridge = { workspace = true }
-button_event_handler = { workspace = true }
-bytes = "1"
-camera_matrix_calculator = { workspace = true }
-cdr = { workspace = true }
+button_event_bridge = { optional = true, workspace = true }
+button_event_handler = { optional = true, workspace = true }
+bytes = { version = "1", optional = true }
+camera_matrix_calculator = { optional = true, workspace = true }
+cdr = { optional = true, workspace = true }
 color-eyre = { workspace = true }
 crossbeam-channel = "0.5"
-controller_handler = { workspace = true }
+controller_handler = { optional = true, workspace = true }
 coordinate_systems = { workspace = true }
-eframe = { workspace = true }
-egui_bevy = { workspace = true }
-egui_material_icons = { workspace = true }
-enum-map = "2.7"
-fall_detection = { workspace = true }
-field_mark_association = { workspace = true }
-font8x8 = "0.3"
-game_controller_autoreferee = { git = "https://github.com/RoboCup-HumanoidSoccerLeague/GameController", rev = "a6cc98bb9f7c0f03912134b333194af3fa880798" }
-game_controller_core = { git = "https://github.com/RoboCup-HumanoidSoccerLeague/GameController", rev = "a6cc98bb9f7c0f03912134b333194af3fa880798" }
-game_controller_filter = { workspace = true }
-game_controller_msgs = { git = "https://github.com/RoboCup-HumanoidSoccerLeague/GameController", rev = "a6cc98bb9f7c0f03912134b333194af3fa880798" }
-game_controller_state_filter = { workspace = true }
+eframe = { optional = true, workspace = true }
+egui_bevy = { optional = true, workspace = true }
+egui_material_icons = { optional = true, workspace = true }
+enum-map = { version = "2.7", optional = true }
+fall_detection = { optional = true, workspace = true }
+field_mark_association = { optional = true, workspace = true }
+font8x8 = { version = "0.3", optional = true }
+game_controller_autoreferee = { optional = true, git = "https://github.com/RoboCup-HumanoidSoccerLeague/GameController", rev = "a6cc98bb9f7c0f03912134b333194af3fa880798" }
+game_controller_core = { optional = true, git = "https://github.com/RoboCup-HumanoidSoccerLeague/GameController", rev = "a6cc98bb9f7c0f03912134b333194af3fa880798" }
+game_controller_filter = { optional = true, workspace = true }
+game_controller_msgs = { optional = true, git = "https://github.com/RoboCup-HumanoidSoccerLeague/GameController", rev = "a6cc98bb9f7c0f03912134b333194af3fa880798" }
+game_controller_state_filter = { optional = true, workspace = true }
 geometry = { workspace = true }
-global_parameter_provider = { workspace = true }
-ground_provider = { workspace = true }
-hardware_interface = { workspace = true }
+global_parameter_provider = { optional = true, workspace = true }
+ground_provider = { optional = true, workspace = true }
+hardware_interface = { optional = true, workspace = true }
 hsl_network_messages = { workspace = true }
-image = { workspace = true, features = ["png", "gif"] }
+image = { optional = true, workspace = true, features = ["png", "gif"] }
 json5 = { workspace = true }
-jsonschema = { version = "0.46", default-features = false }
+jsonschema = { optional = true, version = "0.46", default-features = false }
 kinematics = { workspace = true }
-kinematics_provider = { workspace = true }
-led_handler = { workspace = true }
+kinematics_provider = { optional = true, workspace = true }
+led_handler = { optional = true, workspace = true }
 linear_algebra = { workspace = true }
-localization-2d = { workspace = true }
-localization-3d = { workspace = true }
+localization-2d = { optional = true, workspace = true }
+localization-3d = { optional = true, workspace = true }
 log = { workspace = true }
-low_state_bridge = { workspace = true }
-mcap = { workspace = true }
-memmap2 = "0.9"
-message_filter = { workspace = true }
-message_handler = { workspace = true }
-motion = { workspace = true }
-motion_inference = { workspace = true }
-mujoco-rs = { version = "5.0.0", features = [
+low_state_bridge = { optional = true, workspace = true }
+mcap = { optional = true, workspace = true }
+memmap2 = { version = "0.9", optional = true }
+message_filter = { optional = true, workspace = true }
+message_handler = { optional = true, workspace = true }
+motion = { optional = true, workspace = true }
+motion_inference = { optional = true, workspace = true }
+mujoco-rs = { optional = true, version = "5.0.0", features = [
   "auto-download-mujoco",
-  "renderer",
 ] }
 nalgebra = { workspace = true }
-obstacle_filter = { workspace = true }
-odometry = { workspace = true }
+obstacle_filter = { optional = true, workspace = true }
+odometry = { optional = true, workspace = true }
 # Supply motion_inference's runtime on hosts without ORT_LIB_PATH.
-ort = { workspace = true, features = ["download-binaries", "tls-rustls"] }
-player_states_receiver = { workspace = true }
-primary_state_filter = { workspace = true }
+ort = { optional = true, workspace = true, features = ["download-binaries", "tls-rustls"] }
+parking_lot = { optional = true, workspace = true }
+player_states_receiver = { optional = true, workspace = true }
+primary_state_filter = { optional = true, workspace = true }
 projection = { workspace = true }
-rand = { workspace = true }
-rand_distr = { workspace = true }
-rayon = "1.11"
-rmcp = { version = "3.5.1", default-features = false, features = [
+rand = { optional = true, workspace = true }
+rand_distr = { optional = true, workspace = true }
+rayon = { version = "1.11", optional = true }
+rmcp = { optional = true, version = "3.5.1", default-features = false, features = [
   "server",
   "transport-io",
 ] }
-robot_logs = { workspace = true }
+robot_logs = { optional = true, workspace = true }
 ros-z = { workspace = true }
-ros-z-debug = { workspace = true }
-ros-z-protocol = { workspace = true }
-ros-z-schema = { workspace = true }
-ros-z-streams = { workspace = true }
-ros2 = { workspace = true }
-rule_obstacle_composer = { workspace = true }
-safe_pose_checker = { workspace = true }
-search_suggestor = { workspace = true }
+ros-z-debug = { optional = true, workspace = true }
+ros-z-protocol = { optional = true, workspace = true }
+ros-z-schema = { optional = true, workspace = true }
+ros-z-streams = { optional = true, workspace = true }
+ros2 = { optional = true, workspace = true }
+rule_obstacle_composer = { optional = true, workspace = true }
+safe_pose_checker = { optional = true, workspace = true }
+search_suggestor = { optional = true, workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-serde_yaml = "0.9"
+serde_yaml = { version = "0.9", optional = true }
 sha2 = { workspace = true }
 socket2 = { workspace = true }
-support_foot_estimator = { workspace = true }
-team_ball_filter = { workspace = true }
+support_foot_estimator = { optional = true, workspace = true }
+team_ball_filter = { optional = true, workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tokio-util = { workspace = true }
@@ -102,9 +186,9 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 types = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
-visual_kick_ball_selector = { workspace = true }
-whistle_filter = { workspace = true }
-world_to_field_provider = { workspace = true }
+visual_kick_ball_selector = { optional = true, workspace = true }
+whistle_filter = { optional = true, workspace = true }
+world_to_field_provider = { optional = true, workspace = true }
 zenoh = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -114,7 +198,18 @@ tikv-jemallocator = { workspace = true }
 [[bin]]
 name = "simulator-mcp"
 path = "src/bin/simulator_mcp.rs"
+required-features = ["local"]
+
+[[bin]]
+name = "simulator-server"
+path = "src/bin/simulator_server.rs"
+required-features = ["physics", "distributed"]
+
+[[bin]]
+name = "simulator-robot"
+path = "src/bin/simulator_robot.rs"
+required-features = ["robot", "distributed"]
 
 [dev-dependencies]
-bincode = { workspace = true }
+hsl_network = { workspace = true }
 ros-z-schema = { workspace = true }

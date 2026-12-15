@@ -31,7 +31,7 @@ impl Probe {
 }
 pub(crate) struct Readiness {
     required: Vec<Probe>,
-    pose: Option<Probe>,
+    pose: Option<ros_z::cache::Cache<Option<Isometry3<Field, Robot>>>>,
 }
 impl Readiness {
     pub async fn new(node: &Node, profile: Profile) -> Result<Self> {
@@ -95,15 +95,7 @@ impl Readiness {
                 )
                 .await?,
             );
-            Some(
-                // The 3D pose topic includes the startup prior before visual acquisition.
-                Probe::new::<Option<Isometry3<Field, Robot>>>(
-                    node,
-                    "localization",
-                    Option::is_some,
-                )
-                .await?,
-            )
+            Some(node.subscriber("localization").cache(1).build().await?)
         } else {
             None
         };
@@ -112,6 +104,21 @@ impl Readiness {
     pub fn ready(&self, now: Time) -> bool {
         self.required.iter().all(|probe| (probe.ready)(now))
     }
+    pub fn localized(&self, now: Time) -> Option<bool> {
+        self.pose.as_ref().map(|pose| {
+            pose.get_latest_with_stamp()
+                .is_some_and(|(stamp, estimate)| {
+                    now.duration_since(stamp) < Duration::from_secs(2) && estimate.is_some()
+                })
+        })
+    }
+
+    #[cfg(feature = "distributed")]
+    pub fn estimate(&self) -> Option<(Time, Isometry3<Robot, Field>)> {
+        let (stamp, pose) = self.pose.as_ref()?.get_latest_with_stamp()?;
+        Some((stamp, (*pose)?.inverse()))
+    }
+
     pub fn status(&self, now: Time) -> String {
         let missing: Vec<_> = self
             .required
@@ -122,7 +129,7 @@ impl Readiness {
         if !missing.is_empty() {
             return format!("Waiting for {}", missing.join(", "));
         }
-        if self.pose.as_ref().is_some_and(|pose| !(pose.ready)(now)) {
+        if self.localized(now) == Some(false) {
             return "Localization acquiring".into();
         }
         if self.pose.is_some() {

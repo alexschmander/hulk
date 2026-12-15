@@ -170,10 +170,10 @@ impl Session {
             spawn_robot(&mut app, &team, &member);
         }
         if team.referee().is_some() {
-            let radius = team.members()[0].io.field_dimensions.ball_radius;
+            let radius = team.members()[0].local().field_dimensions.ball_radius;
             spawn_ball(&mut app, &team, Transform::from_xyz(0.0, radius, 0.0));
         }
-        let dimensions = team.members()[0].io.field_dimensions;
+        let dimensions = team.members()[0].local().field_dimensions;
         app.world_mut().spawn((
             MjcfObject::from_factory(
                 move || crate::scene::markings::mujoco_field(dimensions),
@@ -181,16 +181,15 @@ impl Session {
             ),
             Transform::default(),
         ));
-        for (x, angle) in [
-            (-dimensions.length / 2.0, 0.0),
-            (dimensions.length / 2.0, std::f32::consts::PI),
-        ] {
-            let goal = crate::scene::goal::GoalDimensions::from(&dimensions);
-            app.world_mut().spawn((
-                MjcfObject::from_factory(move || crate::scene::goal::goal_spec(goal), "goal")
-                    .with_mocap_body("goal"),
-                Transform::from_xyz(x, 0.0, 0.0).with_rotation(Quat::from_rotation_y(angle)),
-            ));
+        let height = team
+            .configuration()
+            .field_configuration
+            .as_ref()
+            .unwrap()
+            .goal_height;
+        for pose in crate::scene::goal::transforms(&dimensions) {
+            app.world_mut()
+                .spawn((crate::scene::goal::object(&dimensions, height), pose));
         }
         app.update();
         let physics = PhysicsWorker::start_team(
@@ -236,7 +235,7 @@ impl Session {
         let failure = self.physics.poll();
         let shared = self.shared();
         let world = shared.lock();
-        let targets: Vec<_> = self.team.members().iter().map(|member| json!({"target_id":self.target(member.id),"session_id":self.id,"namespace":crate::robot_namespace(member.id),"transport_scope":crate::transport_scope(member.id),"live":failure.is_none(),"kind":"robot","recording_directory":member.io.recording_status().map(|(path,_)|path)})).collect();
+        let targets: Vec<_> = self.team.members().iter().map(|member| json!({"target_id":self.target(member.id),"session_id":self.id,"namespace":crate::robot_namespace(member.id),"transport_scope":crate::transport_scope(member.id),"live":failure.is_none(),"kind":"robot","recording_directory":member.local().recording_status().map(|(path,_)|path)})).collect();
         Ok(
             json!({"session_id":self.id,"state":if failure.is_some(){"failed"}else if world.mode == SimulationMode::Paused {"paused"}else{"running"},"simulation_time_ns":(self.team.now().as_nanos()-self.origin).to_string(),"clock_origin_ns":self.origin.to_string(),"timestep_ns":Duration::from_secs_f64(world.data().model_opt().timestep).as_nanos().to_string(),"remaining_steps":world.remaining_steps,"scene_revision":self.revision,"speed":self.physics.speed().factor(),"targets":targets,"endpoint":self.endpoint,"error":failure}),
         )
@@ -250,7 +249,7 @@ impl Session {
                     cancel.cancel();
                     let _ = runtime.block_on(task);
                 }
-                self.shared().lock().mode = SimulationMode::Paused;
+                self.shared().lock().pause();
                 self.team.cancel();
                 self.status()
             }
@@ -259,22 +258,10 @@ impl Session {
                 let mut world = shared.lock();
                 match args["kind"].as_str().unwrap_or("") {
                     "pause" => {
-                        world.mode = SimulationMode::Paused;
-                        world.remaining_steps = None;
+                        world.pause();
                     }
-                    "resume" => {
-                        ensure!(
-                            world.remaining_steps.is_none_or(|n| n == 0),
-                            "Advance in progress"
-                        );
-                        world.remaining_steps = None;
-                        world.mode = SimulationMode::Running;
-                    }
+                    "resume" => world.play(None).map_err(|error| eyre!(error))?,
                     "advance" => {
-                        ensure!(
-                            world.mode == SimulationMode::Paused,
-                            "Advance requires paused simulation"
-                        );
                         let step =
                             Duration::from_secs_f64(world.data().model_opt().timestep).as_nanos();
                         let steps = if let Some(steps) = args["steps"].as_u64() {
@@ -288,18 +275,12 @@ impl Session {
                                     .div_ceil(step),
                             )?
                         };
-                        ensure!(steps > 0, "Advance requires positive steps");
-                        world.remaining_steps = Some(steps);
-                        world.mode = SimulationMode::Running;
+                        world.play(Some(steps)).map_err(|error| eyre!(error))?;
                     }
                     "set_speed" => {
                         let factor = args["factor"].as_f64().unwrap_or(0.0);
-                        self.physics.set_speed(
-                            crate::simulation::Speed::ALL
-                                .into_iter()
-                                .find(|speed| speed.factor() == factor)
-                                .ok_or_else(|| eyre!("Invalid speed"))?,
-                        );
+                        self.physics
+                            .set_speed(crate::simulation::Speed::from_factor(factor)?);
                     }
                     other => bail!("Unknown control {other}"),
                 }
@@ -326,7 +307,7 @@ impl Session {
             }
             "checkpoint" => {
                 let member = self.member(&args["target_id"])?;
-                runtime.block_on(member.io.recording_checkpoint())
+                runtime.block_on(member.local().recording_checkpoint())
             }
             "render" => self.render(args),
             method => bail!("Unknown worker method {method}"),
@@ -372,7 +353,7 @@ impl Session {
                 };
                 let members = self.team.members();
                 let pose = crate::team::vacant_spawn(
-                    &members[0].io.field_dimensions,
+                    &members[0].local().field_dimensions,
                     &members.iter().map(|m| m.pose).collect::<Vec<_>>(),
                     side.default_away(),
                 )
@@ -450,7 +431,7 @@ impl Session {
                         .as_array()
                         .is_none_or(|ids| ids.contains(&json!(self.target(member.id))))
                     {
-                        member.io.whistle();
+                        member.local().whistle();
                     }
                 }
             }
@@ -467,21 +448,22 @@ impl Session {
                 let cancelled = cancel.clone();
                 let task = runtime.spawn(async move {
                     use booster::ButtonEventType::*;
-                    member.io.button_event(button, PressDown)?;
+                    let robot = member.local();
+                    robot.publish_button_event(button, PressDown).await?;
                     let result = async {
                         if hold {
                             tokio::select! {_ = tokio::time::sleep(Duration::from_secs(1)) => {
-                                member.io.button_event(button, LongPressStart)?;
-                                member.io.button_event(button, LongPressHold)?;
-                                member.io.button_event(button, LongPressEnd)?;
+                                robot.publish_button_event(button, LongPressStart).await?;
+                                robot.publish_button_event(button, LongPressHold).await?;
+                                robot.publish_button_event(button, LongPressEnd).await?;
                             }, _ = cancelled.cancelled() => {}}
                         }
                         Ok::<_, color_eyre::Report>(())
                     }
                     .await;
-                    member.io.button_event(button, PressUp)?;
+                    robot.publish_button_event(button, PressUp).await?;
                     if !hold {
-                        member.io.button_event(button, SingleClick)?;
+                        robot.publish_button_event(button, SingleClick).await?;
                     }
                     result
                 });
@@ -504,7 +486,10 @@ impl Session {
                 let cancel = tokio_util::sync::CancellationToken::new();
                 let cancelled = cancel.clone();
                 let task = runtime.spawn(async move {
-                    member.io.controller_input(value, duration, cancelled).await
+                    member
+                        .local()
+                        .controller_input(value, duration, cancelled)
+                        .await
                 });
                 let id = super::server::id();
                 self.inputs.insert(id.clone(), (cancel, task));
@@ -586,12 +571,7 @@ fn spawn_robot(app: &mut App, team: &Team, member: &crate::team::Member) {
     let entity = app
         .world_mut()
         .spawn((
-            MjcfObject::from_shared_file(
-                concat!(env!("CARGO_MANIFEST_DIR"), "/assets/k1_robot.xml"),
-                "Trunk",
-            )
-            .with_free_joint("world_joint")
-            .grounded(),
+            crate::scene::robot_body(),
             member.pose,
             crate::simulation::ControlledRobot,
         ))
@@ -600,15 +580,11 @@ fn spawn_robot(app: &mut App, team: &Team, member: &crate::team::Member) {
 }
 fn spawn_ball(app: &mut App, team: &Team, pose: Transform) -> Entity {
     let member = &team.members()[0];
-    let radius = member.io.field_dimensions.ball_radius as f64;
-    let parameters = member.io.parameters.snapshot().typed().ball.clone();
+    let radius = member.local().field_dimensions.ball_radius;
+    let parameters = member.local().parameters.snapshot().typed().ball.clone();
     app.world_mut()
         .spawn((
-            MjcfObject::from_factory(
-                move || crate::scene::ball::ball_spec(radius, &parameters),
-                "ball",
-            )
-            .with_free_joint("ball_free_joint"),
+            crate::scene::ball::object(radius, &parameters),
             pose,
             crate::scene::ball::Ball,
         ))

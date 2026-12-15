@@ -383,3 +383,32 @@ async fn checkpoint_is_readable_while_recording_continues_and_replay_spans_segme
     }
     assert_eq!(values, [(1_000_000_000, 1), (2_000_000_000, 2)]);
 }
+
+/// Cancelling the Rust task that awaited a native model load does not interrupt
+/// spawn_blocking. Process exit must still wait for that native call to finish.
+#[test]
+fn robot_shutdown_joins_native_model_loading() {
+    use std::{sync::mpsc::channel, thread};
+    let (capture, _logs) = logs::Capture::new(Clock::logical(Time::from_nanos(123)));
+    let runtime = RobotRuntime::new(capture).unwrap();
+    let (started, loading) = channel();
+    let (complete, wait) = channel();
+    let (finished, stopped) = channel();
+    let task = runtime.handle().spawn_blocking(move || {
+        started.send(()).unwrap();
+        let _ = wait.recv_timeout(Duration::from_secs(5));
+    });
+    loading.recv_timeout(Duration::from_secs(5)).unwrap();
+    task.abort();
+    let cleanup = thread::spawn(move || {
+        drop(runtime);
+        finished.send(()).unwrap();
+    });
+    let early = stopped.recv_timeout(Duration::from_millis(50)).is_ok();
+    complete.send(()).unwrap();
+    cleanup.join().unwrap();
+    assert!(
+        !early,
+        "Runtime returned while the native call was still active"
+    );
+}

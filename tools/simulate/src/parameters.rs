@@ -1,7 +1,3 @@
-use std::sync::Arc;
-
-use bevy::prelude::*;
-use ros_z::parameter::{NodeParameters, ParameterSubscription};
 use serde::{Deserialize, Serialize};
 use types::field_dimensions::FieldDimensions;
 
@@ -108,7 +104,7 @@ pub fn validate_field_dimensions(dimensions: &FieldDimensions) -> Result<(), Str
 }
 
 impl BallParameters {
-    fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         if !self.mass.is_finite() || self.mass <= 0.0 {
             return Err("ball.mass must be finite and positive".to_string());
         }
@@ -157,73 +153,83 @@ impl BallParameters {
     }
 }
 
-#[derive(Resource)]
-pub struct CurrentSimulatorParameters {
-    pub revision: u64,
-    pub parameters: Arc<SimulatorParameters>,
-    pub field_dimensions: FieldDimensions,
-    pub goal_height: f32,
-}
+#[cfg(feature = "local")]
+pub(crate) use plugin::*;
+#[cfg(feature = "local")]
+mod plugin {
+    use super::SimulatorParameters;
+    use bevy::prelude::*;
+    use ros_z::parameter::{NodeParameters, ParameterSubscription};
+    use std::sync::Arc;
+    use types::field_dimensions::FieldDimensions;
+    #[derive(Resource)]
+    pub struct CurrentSimulatorParameters {
+        pub revision: u64,
+        pub parameters: Arc<SimulatorParameters>,
+        pub field_dimensions: FieldDimensions,
+        pub goal_height: f32,
+    }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, SystemSet)]
-pub struct SimulatorParameterSyncSet;
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, SystemSet)]
+    pub struct SimulatorParameterSyncSet;
 
-#[derive(Resource)]
-struct SimulatorParameterAdapter {
-    _binding: NodeParameters<SimulatorParameters>,
-    receiver: ParameterSubscription<SimulatorParameters>,
-}
+    #[derive(Resource)]
+    struct SimulatorParameterAdapter {
+        _binding: NodeParameters<SimulatorParameters>,
+        receiver: ParameterSubscription<SimulatorParameters>,
+    }
 
-pub struct SimulatorParametersPlugin {
-    parameters: NodeParameters<SimulatorParameters>,
-    field_dimensions: FieldDimensions,
-    goal_height: f32,
-}
-
-impl SimulatorParametersPlugin {
-    pub fn new(
+    pub struct SimulatorParametersPlugin {
         parameters: NodeParameters<SimulatorParameters>,
         field_dimensions: FieldDimensions,
         goal_height: f32,
-    ) -> Self {
-        Self {
-            parameters,
-            field_dimensions,
-            goal_height,
+    }
+
+    impl SimulatorParametersPlugin {
+        pub fn new(
+            parameters: NodeParameters<SimulatorParameters>,
+            field_dimensions: FieldDimensions,
+            goal_height: f32,
+        ) -> Self {
+            Self {
+                parameters,
+                field_dimensions,
+                goal_height,
+            }
         }
     }
-}
 
-impl Plugin for SimulatorParametersPlugin {
-    fn build(&self, app: &mut App) {
-        let snapshot = self.parameters.snapshot();
-        app.insert_resource(CurrentSimulatorParameters {
-            revision: snapshot.revision,
-            parameters: snapshot.typed.clone(),
-            field_dimensions: self.field_dimensions,
-            goal_height: self.goal_height,
-        })
-        .insert_resource(SimulatorParameterAdapter {
-            _binding: self.parameters.clone(),
-            receiver: self.parameters.subscribe(),
-        })
-        .configure_sets(PreUpdate, SimulatorParameterSyncSet)
-        .add_systems(
-            PreUpdate,
-            synchronize_simulator_parameters.in_set(SimulatorParameterSyncSet),
-        );
+    impl Plugin for SimulatorParametersPlugin {
+        fn build(&self, app: &mut App) {
+            let snapshot = self.parameters.snapshot();
+            app.insert_resource(CurrentSimulatorParameters {
+                revision: snapshot.revision,
+                parameters: snapshot.typed.clone(),
+                field_dimensions: self.field_dimensions,
+                goal_height: self.goal_height,
+            })
+            .insert_resource(SimulatorParameterAdapter {
+                _binding: self.parameters.clone(),
+                receiver: self.parameters.subscribe(),
+            })
+            .configure_sets(PreUpdate, SimulatorParameterSyncSet)
+            .add_systems(
+                PreUpdate,
+                synchronize_simulator_parameters.in_set(SimulatorParameterSyncSet),
+            );
+        }
     }
-}
 
-fn synchronize_simulator_parameters(
-    mut adapter: ResMut<SimulatorParameterAdapter>,
-    mut current: ResMut<CurrentSimulatorParameters>,
-) {
-    if !adapter.receiver.has_changed().unwrap_or(false) {
-        return;
+    fn synchronize_simulator_parameters(
+        mut adapter: ResMut<SimulatorParameterAdapter>,
+        mut current: ResMut<CurrentSimulatorParameters>,
+    ) {
+        if !adapter.receiver.has_changed().unwrap_or(false) {
+            return;
+        }
+        let snapshot = adapter.receiver.borrow_and_update().clone();
+        current.revision += 1;
+        current.goal_height = snapshot.typed.goal_height;
+        current.parameters = snapshot.typed.clone();
     }
-    let snapshot = adapter.receiver.borrow_and_update().clone();
-    current.revision += 1;
-    current.goal_height = snapshot.typed.goal_height;
-    current.parameters = snapshot.typed.clone();
 }

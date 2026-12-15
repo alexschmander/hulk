@@ -15,6 +15,7 @@ use std::{path::PathBuf, time::Duration};
 async fn main() -> Result<()> {
     let root = PathBuf::from(std::env::var("HSL_CHECKOUT")?);
     let exchange = PathBuf::from(std::env::var("HSL_EXCHANGE")?);
+    let interface = std::env::var("HSL_INTERFACE").unwrap_or_else(|_| "gc".into());
     let launch = make_launch_data(
         &root.join("config"),
         Args::parse_from([
@@ -26,7 +27,7 @@ async fn main() -> Result<()> {
             "--away-team",
             "5",
             "--interface",
-            "gc",
+            &interface,
             "--no-delay",
         ]),
     )?;
@@ -44,10 +45,31 @@ async fn main() -> Result<()> {
     )
     .await?;
     runtime.ui_notify.notify_one();
-    let players: Vec<usize> = if std::env::var("HSL_PLAYERS").as_deref() == Ok("5") { (0..5).collect() } else { vec![2] };
+    let players: Vec<usize> = if std::env::var("HSL_PLAYERS").as_deref() == Ok("5") {
+        (0..5).collect()
+    } else {
+        vec![2]
+    };
     let selfplay = std::env::var("SIMULATOR_TEST_OPPONENTS").is_ok_and(|n| n != "0");
-    let sides = if selfplay { vec!["home", "away"] } else { vec!["home"] };
-    let all_good = |state: &serde_json::Value| sides.iter().all(|side| players.iter().all(|&player| state["connectionStatus"][*side][player] == 2));
+    let sides = if selfplay {
+        vec!["home", "away"]
+    } else {
+        vec!["home"]
+    };
+    let all_good = |state: &serde_json::Value| {
+        sides.iter().all(|side| {
+            players
+                .iter()
+                .all(|&player| state["connectionStatus"][*side][player] == 2)
+        })
+    };
+    let all_stale = |state: &serde_json::Value| {
+        sides.iter().all(|side| {
+            players
+                .iter()
+                .all(|&player| state["connectionStatus"][*side][player] != 2)
+        })
+    };
     let result: Result<()> = async {
         runtime
             .action_sender
@@ -101,11 +123,20 @@ async fn main() -> Result<()> {
         // Require loss and recovery of Good status, rather than accepting a
         // still-fresh return packet from before the pause.
         tokio::time::timeout(Duration::from_secs(10), async {
-            while all_good(&receiver.borrow()) {
+            while !all_stale(&receiver.borrow()) {
                 receiver.changed().await?;
             }
             Ok::<_, anyhow::Error>(())
         }).await??;
+        let budgets = {
+            let state = receiver.borrow();
+            let teams = &state["game"]["teams"];
+            serde_json::json!({
+                "hulks": teams["home"]["messageBudget"],
+                "opponents": teams["away"]["messageBudget"],
+            })
+        };
+        std::fs::write(exchange.join("paused_budgets.json"), serde_json::to_vec(&budgets)?)?;
         std::fs::write(exchange.join("returns_paused"), b"observed")?;
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {

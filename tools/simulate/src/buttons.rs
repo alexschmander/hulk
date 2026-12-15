@@ -2,7 +2,11 @@
 use std::time::{Duration, Instant};
 
 use booster::{ButtonEventMsg, ButtonEventType};
-use color_eyre::{Result, eyre::eyre};
+use color_eyre::{
+    Result,
+    eyre::{ensure, eyre},
+};
+#[cfg(feature = "local")]
 use eframe::egui;
 use types::primary_state::PrimaryState;
 
@@ -36,6 +40,39 @@ impl BodyButtons {
         Ok(())
     }
 
+    /// Advance the wall-clock hold while the logical match clock may be paused.
+    pub(crate) fn poll(&mut self, io: &Robotics) -> Result<()> {
+        if let Some((button, started, long)) = &mut self.held
+            && !*long
+            && started.elapsed() >= HOLD
+        {
+            io.button_event(*button, ButtonEventType::LongPressStart)?;
+            io.button_event(*button, ButtonEventType::LongPressHold)?;
+            *long = true;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn down(&mut self, io: &Robotics, button: i32) -> Result<()> {
+        ensure!((0..=2).contains(&button), "Unknown K1 button {button}");
+        ensure!(self.held.is_none(), "A K1 button is already held");
+        io.button_event(button, ButtonEventType::PressDown)?;
+        self.held = Some((button, Instant::now(), false));
+        Ok(())
+    }
+
+    pub(crate) fn up(&mut self, io: &Robotics, button: i32) -> Result<()> {
+        self.poll(io)?;
+        let Some((held, _, long)) = self.held else {
+            return Err(eyre!("No K1 button is held"));
+        };
+        ensure!(held == button, "Released button {button}, expected {held}");
+        release(io, button, long)?;
+        self.held = None;
+        Ok(())
+    }
+
+    #[cfg(feature = "local")]
     pub fn ui(&mut self, ui: &mut egui::Ui, io: &Robotics) -> Result<()> {
         let mut rects = [egui::Rect::NOTHING; 3];
         ui.spacing_mut().item_spacing.x = 2.0;
@@ -58,29 +95,24 @@ impl BodyButtons {
             rects[button as usize] = response.rect;
             if self.held.is_none() {
                 if response.is_pointer_button_down_on() {
-                    io.button_event(button, ButtonEventType::PressDown)?;
-                    self.held = Some((button, Instant::now(), false));
+                    self.down(io, button)?;
                 } else if response.clicked() {
                     press(io, button, false)?;
                 }
             }
         }
         ui.spacing_mut().item_spacing.x = ui.style().spacing.item_spacing.x;
-        if let Some((button, started, long)) = &mut self.held {
-            if !*long && started.elapsed() >= HOLD {
-                io.button_event(*button, ButtonEventType::LongPressStart)?;
-                io.button_event(*button, ButtonEventType::LongPressHold)?;
-                *long = true;
-            }
+        self.poll(io)?;
+        if let Some((button, started, long)) = self.held {
             // Fills while the press counts toward the long-press threshold.
-            let rect = rects[*button as usize].shrink2(egui::vec2(3.0, 2.0));
+            let rect = rects[button as usize].shrink2(egui::vec2(3.0, 2.0));
             let progress = (started.elapsed().as_secs_f32() / HOLD.as_secs_f32()).min(1.0);
             let bar = egui::Rect::from_min_max(
                 egui::pos2(rect.left(), rect.bottom() - 2.0),
                 egui::pos2(rect.left() + rect.width() * progress, rect.bottom()),
             );
             let visuals = ui.visuals();
-            let color = if *long {
+            let color = if long {
                 visuals.selection.stroke.color
             } else {
                 visuals.selection.bg_fill
@@ -88,8 +120,7 @@ impl BodyButtons {
             ui.painter().rect_filled(bar, 1.0, color);
             ui.ctx().request_repaint();
             if ui.input(|input| !input.pointer.primary_down() || !input.focused) {
-                release(io, *button, *long)?;
-                self.held = None;
+                self.up(io, button)?;
             }
         }
         Ok(())

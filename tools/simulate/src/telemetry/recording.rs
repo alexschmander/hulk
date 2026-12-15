@@ -535,9 +535,8 @@ mod tests {
         })
         .await
         .expect("capture runtime must stop after the queued samples drain");
-        let file = File::open(directory.path().join("recording.mcap")).unwrap();
-        let mapping = unsafe { memmap2::Mmap::map(&file).unwrap() };
-        let summary = mcap::Summary::read(&mapping).unwrap().unwrap();
+        let bytes = std::fs::read(directory.path().join("recording.mcap")).unwrap();
+        let summary = mcap::Summary::read(&bytes).unwrap().unwrap();
         let channel = summary
             .channels
             .iter()

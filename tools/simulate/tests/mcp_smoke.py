@@ -7,7 +7,6 @@ import csv
 import io
 import json
 import os
-from pathlib import Path
 import queue
 import signal
 import subprocess
@@ -15,6 +14,7 @@ import tempfile
 import threading
 import time
 import uuid
+from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
@@ -537,8 +537,28 @@ def smoke(client, directory, render):
             t["target_id"] for t in targets if t["target_id"] != target
         ),
     )
+    button = {"kind": "body_button", "target_id": target, "button": "stand"}
+    for gesture in ("tap", "hold"):
+        client.complete(
+            "simulator_input",
+            session_id=sid,
+            input={**button, "gesture": gesture},
+        )
+    interrupted = client.begin(
+        "simulator_input", session_id=sid, input={**button, "gesture": "hold"}
+    )
+    time.sleep(0.05)
+    client.begin("operation_cancel", operation_id=interrupted["operation_id"])
+    terminal_state = client.terminal(interrupted)["state"]
+    if terminal_state != "cancelled":
+        message = f"Interrupted button hold ended in {terminal_state}"
+        raise AssertionError(message)
+    playback = client.call("simulator_status", session_id=sid)["state"]
+    if playback != "paused":
+        message = f"Cancelling a button hold changed playback to {playback}"
+        raise AssertionError(message)
     print(
-        "Verified cancellation, paused cleanup, and new robot discovery",
+        "Verified button gestures, cancellation and new robot discovery",
         flush=True,
     )
     stopped = client.complete(
