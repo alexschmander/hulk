@@ -1,11 +1,13 @@
-use super::{Held, Viewer, clock, short};
+use super::{Held, Viewer, short};
 use crate::backend::RobotBackend;
-use eframe::egui::{self, Button, Color32, RichText, Ui};
+use eframe::egui::{self, Button, RichText, Ui};
+use egui_material_icons::icons;
 use simulator_protocol::{
-    Build, Command, Input, Phase, Player, RobotId, SPEEDS, Snapshot, TeamId, robot_namespace,
-    scene::{MAX_BALLS, Penalty, Pose, Referee, RefereeCall as Call, Restart, Scene, SceneEdit},
+    Build, Command, Input, Phase, Player, RobotId, STEP_NS, Snapshot, robot_namespace,
+    scene::{MAX_BALLS, Pose, Scene, SceneEdit},
 };
-use std::time::Instant;
+use simulator_ui::{self as widgets, referee};
+use std::time::{Duration, Instant};
 
 impl Viewer {
     pub(super) fn controls(
@@ -18,149 +20,128 @@ impl Viewer {
         let referee = frame.scene.as_ref().and_then(|s| s.referee.as_ref());
         let enabled = self.can_edit(frame);
         let operator = self.session.client.has_lease() && !self.session.stale();
+        let compact = ui.available_width() < 640.;
         if let Some(game) = referee {
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(format!(
-                    "HULKs  {} – {}  Opponents",
-                    game.score[0], game.score[1]
-                ));
-                ui.monospace(&game.clock);
-                ui.label(format!("{} · {}", game.phase, game.state));
-                if !game.set_play.is_empty() {
-                    ui.label(&game.set_play);
-                }
-                if let Some(team) = game.kicking {
-                    ui.weak(team.name());
-                }
-                if let Some(clock) = &game.secondary_clock {
-                    ui.monospace(clock);
-                }
-                ui.add_enabled_ui(enabled, |ui| {
-                    let stop = if game.stopped {
-                        Call::ResumePlay
-                    } else {
-                        Call::StopPlay
-                    };
-                    self.call(ui, game, stop);
-                    if let Some(next) = game.next {
-                        self.call(ui, game, next);
-                    }
-                });
-                ui.toggle_value(&mut self.show_desk, "Referee desk");
+            let mut open = self.show_desk;
+            self.with_referee(frame, game, |desk| {
+                referee::match_strip(ui, desk, &mut open, compact)
             });
+            self.show_desk = open;
         }
+        let player = frame.players.iter().find(|p| Some(p.id) == selected);
         ui.horizontal_wrapped(|ui| {
             let paused = frame.phase == Phase::Paused;
-            let label = match frame.phase {
-                Phase::Paused => "Run",
-                Phase::Running => "Pause",
-                Phase::Waiting => "Waiting",
-                Phase::Failed => "Failed",
-                Phase::Stopped => "Stopped",
+            let (icon, label) = match frame.phase {
+                Phase::Paused => (icons::ICON_PLAY_ARROW.codepoint, "Run"),
+                Phase::Running => (icons::ICON_PAUSE.codepoint, "Pause"),
+                Phase::Waiting => (icons::ICON_PLAY_ARROW.codepoint, "Waiting"),
+                Phase::Failed => (icons::ICON_ERROR.codepoint, "Failed"),
+                Phase::Stopped => (icons::ICON_STOP.codepoint, "Stopped"),
             };
-            if ui.add_enabled(enabled, Button::new(RichText::new(label).strong()))
-                .on_hover_text("Run or pause at a complete physics tick (Space)").clicked()
+            if ui
+                .add_enabled_ui(enabled, |ui| widgets::primary(ui, icon, label))
+                .inner
+                .on_hover_text("Run or pause at a complete physics tick (Space)")
+                .clicked()
             {
                 self.toggle_pause();
             }
-            ui.label(clock(frame.tick)).on_hover_ui(|ui| {
-                ui.label(format!("Match tick {} · scene revision {}", frame.tick, frame.revision));
-                self.acknowledgement(ui);
-            });
-            if let Some(scene) = &frame.scene {
-                ui.weak(format!("Pose @ {}", scene.sampled_tick))
-                    .on_hover_text("Physics tick at which the latest link and ball poses were evaluated");
+            let elapsed = Duration::from_nanos(frame.tick.saturating_mul(STEP_NS as u64));
+            widgets::elapsed(ui, elapsed).on_hover_ui(|ui| self.timing(ui, frame));
+            if let Some(speed) = ui
+                .add_enabled_ui(enabled, |ui| widgets::speed_picker(ui, frame.speed))
+                .inner
+            {
+                self.send(Command::SetSpeed(speed));
+            }
+            if referee.is_none() && frame.speed != 1. {
+                ui.weak("External GC stays at 1×");
+            }
+            ui.separator();
+            if referee.is_none()
+                && let Some(scene) = &frame.scene
+            {
+                ui.add_enabled_ui(enabled, |ui| self.external_actions(ui, scene, compact));
             }
             ui.add_enabled_ui(enabled && paused, |ui| {
-                if ui.button("Step").on_hover_text("Advance exactly one physics tick (2 ms)").clicked() {
+                if widgets::action(ui, icons::ICON_SKIP_NEXT.codepoint, "Step", false)
+                    .on_hover_text("Advance exactly one physics tick (2 ms)")
+                    .clicked()
+                {
                     self.send(Command::Advance(1));
                 }
                 ui.menu_button("Advance", |ui| {
-                    ui.add(egui::DragValue::new(&mut self.steps).range(1..=500_000).suffix(" ticks"));
-                    if ui.button(format!("Advance {:.3} s", self.steps as f64 * 0.002)).clicked() {
+                    ui.add(
+                        egui::DragValue::new(&mut self.steps)
+                            .range(1..=500_000)
+                            .suffix(" ticks"),
+                    );
+                    if ui
+                        .button(format!("Advance {:.3} s", self.steps as f64 * 0.002))
+                        .clicked()
+                    {
                         self.send(Command::Advance(self.steps));
                         ui.close();
                     }
                 });
             });
-            if let Some(steps) = frame.remaining_steps.filter(|n| *n > 0) {
-                ui.label(format!("{steps} left"));
-            }
-            ui.add_enabled_ui(enabled, |ui| {
-                egui::ComboBox::from_id_salt("match_speed")
-                    .width(55.).selected_text(format!("{}×", frame.speed))
-                    .show_ui(ui, |ui| {
-                        for speed in SPEEDS {
-                            if ui.selectable_label(frame.speed == speed, format!("{speed}×")).clicked() {
-                                self.send(Command::SetSpeed(speed));
-                            }
-                        }
-                    });
-            });
+            ui.toggle_value(&mut self.show_workers, "Workers")
+                .on_hover_text("Placement, recordings, timing and match control");
+            // Leave room for the recording indicator and the visible action.
+            let reserve = if !operator {
+                136. // Take control
+            } else if compact {
+                80. // Stop icon
+            } else {
+                158. // Stop match…
+            };
             if frame.phase == Phase::Running {
-                ui.weak(format!("{:.2}× actual", frame.actual_speed));
-                if let Some(id) = frame.limiting {
-                    ui.weak(format!("Limit {}", short(id))).on_hover_text("Slowest worker on the latest completed exchange");
-                }
+                let player = frame.limiting.map(short).unwrap_or_else(|| "--".into());
+                widgets::actual_speed(ui, frame.actual_speed, Some(&player), reserve);
             }
-            if let Some(age) = self.session.client.age() {
-                ui.weak(format!("{} ms", age.as_millis())).on_hover_text("Age of last complete snapshot on this laptop");
-            }
-            ui.toggle_value(&mut self.show_workers, "Workers");
-            if operator {
-                if ui.button("Release control").on_hover_text(
-                    "Release the simulator command lease. ROS-Z writes remain available on this trusted router."
-                ).clicked() {
-                    self.cancel_inputs();
-                    self.send(Command::Release);
+            widgets::trailing(ui, reserve, |ui| {
+                if let Some((player, status)) = player.and_then(|p| Some((p, p.status.as_ref()?))) {
+                    ui.weak(if status.recording.mcap_enabled {
+                        "REC"
+                    } else {
+                        "LOGS"
+                    })
+                    .on_hover_text(format!("{} · {}", player.host, status.recording.directory));
                 }
-                if ui.add_enabled(frame.phase != Phase::Stopped, Button::new("Stop match…")).clicked() {
-                    self.confirm_stop = true;
-                }
-            } else if ui.add_enabled(frame.phase != Phase::Stopped && !self.session.stale(), Button::new("Take control")).on_hover_text(
-                "Request the simulator command lease. The current operator can release it."
-            ).clicked() {
-                self.send(Command::Acquire);
-            }
-        });
-        if let Some(scene) = &frame.scene {
-            ui.horizontal_wrapped(|ui| {
-                if referee.is_none() {
-                    ui.add_enabled_ui(enabled, |ui| {
-                        if ui
-                            .button("Whistle")
-                            .on_hover_text("Send a 750 ms whistle to both teams")
-                            .clicked()
-                        {
-                            self.send(Command::Whistle);
-                        }
-                        let placement = ball_placement(scene);
-                        if ui
-                            .add_enabled(placement.is_some(), Button::new("Add ball"))
-                            .on_disabled_hover_text("Ball limit reached or no space near midfield")
-                            .clicked()
-                            && let Some(pose) = placement
-                        {
-                            self.send(Command::Edit(SceneEdit::AddBall {
-                                pose,
-                                velocity_m_s: [0.; 3],
-                            }));
-                        }
-                    });
-                    if frame.speed != 1. {
-                        ui.weak("External GC stays at 1×");
+                if operator {
+                    if ui
+                        .add_enabled_ui(frame.phase != Phase::Stopped, |ui| {
+                            widgets::action(ui, icons::ICON_STOP.codepoint, "Stop match…", compact)
+                        })
+                        .inner
+                        .on_hover_text("Stop the server and finalize all worker recordings")
+                        .clicked()
+                    {
+                        self.confirm_stop = true;
                     }
+                } else {
+                    self.lease_button(ui, frame);
                 }
-                ui.separator();
-                egui::ComboBox::from_id_salt("selected_player")
-                    .width(52.)
-                    .selected_text(selected.map(short).unwrap_or_else(|| "Player".into()))
+            });
+        });
+        if frame.scene.is_some() {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak("Player");
+                let label = match selected {
+                    Some(id) => RichText::new(short(id))
+                        .strong()
+                        .color(referee::team_color(ui.visuals(), id.team)),
+                    None => RichText::new("No robot").weak(),
+                };
+                let selector = egui::ComboBox::from_id_salt("selected_player")
+                    .width(46.)
+                    .selected_text(label)
                     .show_ui(ui, |ui| {
                         for player in &frame.players {
                             if ui
                                 .selectable_label(
                                     Some(player.id) == selected,
-                                    format!("/{}", player.id),
+                                    robot_namespace(player.id),
                                 )
                                 .clicked()
                                 && let Err(error) =
@@ -170,33 +151,37 @@ impl Viewer {
                             }
                         }
                     });
-                if let Some(player) = frame.players.iter().find(|p| Some(p.id) == selected) {
-                    if let Some(status) = &player.status {
-                        let led = status
-                            .led
-                            .map_or(Color32::GRAY, |[r, g, b]| Color32::from_rgb(r, g, b));
-                        ui.colored_label(led, "●")
-                            .on_hover_text(format!("LED {:?}", status.led));
-                        ui.label(&status.primary).on_hover_text(&status.detail);
-                        ui.weak(if status.recording.mcap_enabled {
-                            "REC"
-                        } else {
-                            "LOGS"
-                        })
-                        .on_hover_text(format!("{} · {}", player.host, status.recording.directory));
-                    }
+                if let Some(player) = player {
+                    let status = player.status.as_ref();
+                    selector.response.on_hover_ui(|ui| {
+                        ui.label(robot_namespace(player.id));
+                        if let Some(status) = status {
+                            ui.label(&status.primary);
+                            ui.weak(&status.detail);
+                        }
+                    });
+                    widgets::led(ui, status.and_then(|s| s.led));
+                    ui.separator();
                     ui.add_enabled_ui(enabled && player.scope.is_some(), |ui| {
                         self.buttons(ui, player);
-                        if ui
-                            .button("Reset pose")
-                            .on_hover_text(
-                                "Return this player to its spawn slot at a complete tick",
-                            )
-                            .clicked()
+                        if widgets::action(
+                            ui,
+                            icons::ICON_RESTART_ALT.codepoint,
+                            "Reset pose",
+                            false,
+                        )
+                        .on_hover_text("Pause and return this player to its spawn pose")
+                        .clicked()
                         {
                             self.send(Command::Edit(SceneEdit::ResetRobot { id: player.id }));
                         }
                     });
+                    if let Some(game) = referee {
+                        ui.separator();
+                        self.with_referee(frame, game, |desk| {
+                            referee::player_calls(ui, desk, player.id)
+                        });
+                    }
                     if ui
                         .add_enabled(enabled, Button::new("Replace…"))
                         .on_hover_text("Pause at a completed tick and stage a fresh robot stack")
@@ -205,33 +190,66 @@ impl Viewer {
                         self.cancel_inputs();
                         self.send(Command::PrepareReplacement(player.id));
                     }
-                    if let Some(game) = referee {
-                        ui.add_enabled_ui(enabled, |ui| self.player_calls(ui, game, player.id));
-                    }
                 }
                 if let Some(viewport) = &mut self.viewport {
-                    viewport.toolbar(ui);
+                    widgets::trailing(ui, if compact { 83. } else { 155. }, |ui| {
+                        viewport.toolbar(ui, compact)
+                    });
                 }
             });
         }
     }
 
+    fn lease_button(&mut self, ui: &mut Ui, frame: &Snapshot) {
+        if self.session.client.has_lease() && !self.session.stale() {
+            if ui.button("Release control").on_hover_text(
+                "Let another viewer take control. ROS-Z writes remain available on this trusted router."
+            ).clicked() {
+                self.cancel_inputs();
+                self.send(Command::Release);
+            }
+        } else if ui
+            .add_enabled(
+                frame.phase != Phase::Stopped && !self.session.stale(),
+                Button::new("Take control"),
+            )
+            .on_hover_text(
+                "Request the simulator command lease. The current operator can release it.",
+            )
+            .clicked()
+        {
+            self.send(Command::Acquire);
+        }
+    }
+
+    fn external_actions(&mut self, ui: &mut Ui, scene: &Scene, compact: bool) {
+        if widgets::action(ui, icons::ICON_SPORTS.codepoint, "Whistle", compact)
+            .on_hover_text("Send a 750 ms whistle to both teams")
+            .clicked()
+        {
+            self.send(Command::Whistle);
+        }
+        let placement = ball_placement(scene);
+        if ui
+            .add_enabled_ui(placement.is_some(), |ui| {
+                widgets::action(ui, icons::ICON_SPORTS_SOCCER.codepoint, "Add ball", compact)
+            })
+            .inner
+            .on_disabled_hover_text("Ball limit reached or no space near midfield")
+            .clicked()
+            && let Some(pose) = placement
+        {
+            self.send(Command::Edit(SceneEdit::AddBall {
+                pose,
+                velocity_m_s: [0.; 3],
+            }));
+        }
+    }
+
     fn buttons(&mut self, ui: &mut Ui, player: &Player) {
         let id = player.id;
-        for (index, label, tip) in [
-            (0, "F1", "Tap to enter Damping"),
-            (
-                1,
-                "Stand",
-                "Tap for Prepare. Hold for one second and release to enter Initial.",
-            ),
-            (
-                2,
-                "Walk",
-                "Hold for one second and release to enter Playing from Initial.",
-            ),
-        ] {
-            let response = ui.button(label).on_hover_text(tip);
+        for (index, response) in widgets::body_buttons(ui).into_iter().enumerate() {
+            let index = index as u8;
             let down = response.is_pointer_button_down_on();
             let held_here = self
                 .held
@@ -242,12 +260,7 @@ impl Viewer {
                     self.held = None;
                     self.send(Command::Button(id, Input::Release(index)));
                 } else if let Some(held) = &self.held {
-                    let elapsed = held.start.elapsed().as_secs_f32().min(1.);
-                    let mut bar = response.rect.shrink(2.);
-                    bar.set_top(bar.bottom() - 3.);
-                    bar.set_width(bar.width() * elapsed);
-                    ui.painter()
-                        .rect_filled(bar, 1., ui.visuals().selection.stroke.color);
+                    widgets::hold_progress(ui, response.rect, held.start.elapsed().as_secs_f32());
                 }
             } else if ui.is_enabled()
                 && self.held.is_none()
@@ -273,97 +286,26 @@ impl Viewer {
         }
     }
 
-    fn call(&mut self, ui: &mut Ui, game: &Referee, call: Call) {
-        if ui
-            .add_enabled(game.allowed.contains(&call), Button::new(call.label()))
-            .clicked()
-        {
-            self.send(Command::Referee(call));
+    fn timing(&self, ui: &mut Ui, frame: &Snapshot) {
+        let player = frame.limiting.map(short).unwrap_or_else(|| "--".into());
+        ui.monospace(format!(
+            "{:5.2}× actual · limiting player {player}",
+            frame.actual_speed
+        ));
+        ui.monospace(format!(
+            "Match tick {} · scene revision {}",
+            frame.tick, frame.revision
+        ));
+        if let Some(scene) = &frame.scene {
+            ui.monospace(format!("Poses sampled at tick {}", scene.sampled_tick));
         }
-    }
-
-    fn player_calls(&mut self, ui: &mut Ui, game: &Referee, id: RobotId) {
-        if let Some(penalty) = game.penalties.iter().find(|entry| entry.id == id) {
-            ui.strong(&penalty.label);
-            if let Some(clock) = &penalty.clock {
-                ui.monospace(clock);
-            }
+        if let Some(steps) = frame.remaining_steps.filter(|n| *n > 0) {
+            ui.monospace(format!("Advance · {steps} ticks left"));
         }
-        ui.menu_button("Penalty", |ui| {
-            for penalty in Penalty::ALL {
-                self.call(ui, game, Call::Penalize(id, penalty));
-            }
-        });
-        self.call(ui, game, Call::Release(id));
-    }
-
-    fn referee_desk(&mut self, ui: &mut Ui, frame: &Snapshot, game: &Referee) {
-        let enabled = self.can_edit(frame);
-        ui.add_enabled_ui(enabled, |ui| {
-            let mut automatic = game.enabled;
-            if ui.checkbox(&mut automatic, "Automatic calls").changed() {
-                self.send(Command::Referee(Call::Enable(automatic)));
-            }
-            ui.horizontal_wrapped(|ui| {
-                for call in [
-                    Call::StopPlay,
-                    Call::ResumePlay,
-                    Call::Kickoff,
-                    Call::Set,
-                    Call::Whistle,
-                    Call::BallFree,
-                    Call::DroppedBall,
-                    Call::FinishHalf,
-                    Call::SecondHalf,
-                    Call::RefereeTimeout,
-                    Call::AddMinute,
-                ] {
-                    self.call(ui, game, call);
-                }
-            });
-            for (index, team) in TeamId::ALL.into_iter().enumerate() {
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(if team == TeamId::Hulks {
-                        "HULKs"
-                    } else {
-                        "Opponents"
-                    });
-                    ui.weak(format!("{} messages left", game.budgets[index]));
-                    self.call(ui, game, Call::Goal(team));
-                    self.call(ui, game, Call::Timeout(team));
-                    ui.menu_button("Restart", |ui| {
-                        for restart in Restart::ALL {
-                            self.call(ui, game, Call::Restart(team, restart));
-                        }
-                    });
-                });
-                for player in frame.players.iter().filter(|p| p.id.team == team) {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.monospace(short(player.id));
-                        self.player_calls(ui, game, player.id);
-                        if let Some((_, tick)) =
-                            game.returns.iter().find(|(id, _)| *id == player.id)
-                        {
-                            ui.weak(format!("Last return @ {tick}"));
-                        }
-                    });
-                }
-            }
-        });
-        ui.separator();
-        ui.strong("Recent decisions");
-        for decision in &game.decisions {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(clock(decision.tick));
-                ui.weak(if decision.automatic { "Auto" } else { "Desk" });
-                if decision.accepted {
-                    ui.label(&decision.text);
-                } else {
-                    ui.colored_label(ui.visuals().warn_fg_color, &decision.text);
-                }
-            });
+        if let Some(age) = self.session.client.age() {
+            ui.monospace(format!("Snapshot age {:4} ms", age.as_millis()));
         }
+        self.acknowledgement(ui);
     }
 
     fn acknowledgement(&self, ui: &mut Ui) {
@@ -392,7 +334,8 @@ impl Viewer {
             self.session.address, frame.session
         ));
         ui.weak(&frame.router);
-        self.acknowledgement(ui);
+        self.lease_button(ui, frame);
+        self.timing(ui, frame);
         ui.weak("Trusted LAN only. The operator lease covers match controls. ROS-Z clients can still write parameters.");
         ui.collapsing("Match settings", |ui| {
             ui.monospace(serde_json::to_string_pretty(&frame.settings).unwrap_or_default());
@@ -594,13 +537,6 @@ impl Viewer {
                 .default_width(430.)
                 .vscroll(true)
         };
-        let mut open = self.show_desk;
-        if let Some(game) = frame.scene.as_ref().and_then(|s| s.referee.as_ref()) {
-            window("Referee desk")
-                .open(&mut open)
-                .show(ui.ctx(), |ui| self.referee_desk(ui, frame, game));
-        }
-        self.show_desk = open;
         let mut open = self.show_workers;
         window("Workers")
             .open(&mut open)

@@ -10,6 +10,10 @@ use eframe::egui::{self, Color32, Key, Rect, Stroke, Ui};
 use egui_bevy::viewport::{
     CameraView, DragGeometry, FlyCamera, Handle, fit_camera, gizmo, pick_handle,
 };
+use simulator_ui::{
+    badges::{self, PlayerBadge},
+    capture_legend,
+};
 
 use crate::{
     bevy_mujoco::{SharedPhysics, SimulationMode},
@@ -91,27 +95,7 @@ struct Drag {
 }
 impl Viewport {
     pub fn toolbar(&mut self, ui: &mut Ui, compact: bool) {
-        let icon = egui_material_icons::icons::ICON_3D_ROTATION.codepoint;
-        let text = if compact {
-            icon.to_owned()
-        } else {
-            format!("{icon} Fly camera")
-        };
-        let response = ui
-            .add(egui::Button::selectable(self.fly.captured(), text).shortcut_text("M"))
-            .on_hover_text(
-                "Capture the mouse to fly the camera; M or Esc releases it.\n\
-                 Click a ball to drag it, or point at it and press Delete.\n\
-                 Click a robot for its translation arrows and rotation rings.",
-            );
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(
-                egui::Role::Button,
-                ui.is_enabled(),
-                self.fly.captured(),
-                "Fly camera (M)",
-            )
-        });
+        let response = simulator_ui::fly_camera(ui, self.fly.captured(), compact);
         if response.clicked() {
             self.fly.capture(ui.ctx(), !self.fly.captured());
         }
@@ -228,15 +212,11 @@ impl Viewport {
             let hulks_away = team.away(TeamId::Hulks);
             let parameters = world.resource::<crate::parameters::CurrentSimulatorParameters>();
             let dimensions = parameters.field_dimensions;
-            let post_radius = dimensions.goal_post_diameter / 2.0;
-            let half_width = dimensions.goal_inner_width / 2.0 + dimensions.goal_post_diameter;
-            let goal_bounds = Aabb::from_min_max(
-                Vec3::new(-dimensions.goal_depth - post_radius, 0.0, -half_width),
-                Vec3::new(
-                    post_radius,
-                    parameters.goal_height + post_radius,
-                    half_width,
-                ),
+            let goal_bounds = egui_bevy::viewport::goal_bounds(
+                dimensions.goal_inner_width,
+                dimensions.goal_depth,
+                parameters.goal_height,
+                dimensions.goal_post_diameter,
             );
             let painter = ui.painter().with_clip_rect(view.rect);
             let mut goals = world.query_filtered::<&GlobalTransform, With<Goal>>();
@@ -256,78 +236,30 @@ impl Viewport {
                         || crate::autoref::team_color(ui.visuals(), defending),
                         |member| crate::widgets::jersey_color(member, ui.visuals()),
                     );
-                let name = crate::autoref::name(defending);
-                let font = egui::FontId::proportional(20.0);
-                let width = painter
-                    .layout_no_wrap(name.to_owned(), font.clone(), Color32::WHITE)
-                    .size()
-                    .x
-                    + 16.0;
-                let position = egui::pos2(goal.center().x, goal.top() - 18.0);
-                let rect = Rect::from_center_size(position, egui::vec2(width, 28.0));
-                let text = paint_badge(&painter, rect, color);
-                painter.text(position, egui::Align2::CENTER_CENTER, name, font, text);
+                badges::goal(&painter, goal, defending, color);
             }
             let mut heads =
                 world.query_filtered::<(&ObjectPart, &Aabb, &GlobalTransform), With<RobotHead>>();
-            let label_size = egui::vec2(46.0, 28.0);
             for (part, bounds, transform) in heads.iter(world) {
                 let Some(member) = members.iter().find(|member| member.entity == Some(part.0))
                 else {
                     continue;
                 };
                 if let Some(head) = view.project_bounds(bounds, transform) {
-                    // Keep a four-point gap below the selection rim, regardless of
-                    // camera distance, viewing angle, or the robot's head pose.
-                    let clearance = 4.0
-                        + if Some(member.id) == selected {
-                            5.0
-                        } else {
-                            0.0
-                        };
-                    let position =
-                        egui::pos2(head.center().x, head.top() - clearance - label_size.y / 2.0);
                     let color = crate::widgets::jersey_color(member, ui.visuals());
                     let led = member
                         .local()
                         .led_color()
                         .map_or(Color32::GRAY, |led| Color32::from_rgb(led.r, led.g, led.b));
-                    let rect = Rect::from_center_size(position, label_size);
-                    let painter = ui
-                        .painter()
-                        .with_clip_rect(rect.intersect(view.rect).expand(5.0));
-                    if Some(member.id) == selected {
-                        painter.rect_stroke(
-                            rect.expand(3.0),
-                            7.0,
-                            Stroke::new(2.0, ui.visuals().selection.stroke.color),
-                            egui::StrokeKind::Outside,
-                        );
-                    }
-                    let visible = rect.intersect(view.rect);
-                    if visible.is_positive() && !self.fly.captured() {
+                    let badge = PlayerBadge {
+                        id: member.id,
+                        color,
+                        led,
+                        selected: Some(member.id) == selected,
+                    };
+                    if let Some(visible) = badge.paint(ui, view.rect, head, !self.fly.captured()) {
                         self.labels.push((visible, member.id));
-                        ui.interact(visible, ui.scope_id().with(member.id), egui::Sense::hover())
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(format!(
-                                "Select {} in Twix",
-                                crate::robot_namespace(member.id)
-                            ));
                     }
-                    let text = paint_badge(&painter, rect, color);
-                    let accent = Rect::from_min_max(
-                        egui::pos2(rect.left() + 5.0, rect.bottom() - 5.0),
-                        egui::pos2(rect.right() - 5.0, rect.bottom() - 2.0),
-                    );
-                    painter.rect_filled(accent.expand(1.0), 2.0, Color32::from_black_alpha(180));
-                    painter.rect_filled(accent, 1.0, led);
-                    painter.text(
-                        position - egui::vec2(0.0, 2.0),
-                        egui::Align2::CENTER_CENTER,
-                        crate::autoref::short(member.id),
-                        egui::FontId::proportional(20.0),
-                        text,
-                    );
                 }
             }
         }
@@ -360,57 +292,6 @@ impl Viewport {
             }
         }
     }
-}
-/// Shared screen-space badge styling for player numbers and defending team names.
-fn paint_badge(painter: &egui::Painter, rect: Rect, color: Color32) -> Color32 {
-    painter.rect_filled(rect, 5.0, color);
-    // Keep white jerseys legible against field lines and goals.
-    painter.rect_stroke(
-        rect,
-        5.0,
-        Stroke::new(1.0, Color32::from_black_alpha(150)),
-        egui::StrokeKind::Inside,
-    );
-    if u16::from(color.r()) + u16::from(color.g()) + u16::from(color.b()) > 380 {
-        Color32::BLACK
-    } else {
-        Color32::WHITE
-    }
-}
-
-/// Shortcut legend while the mouse is captured and the cursor is hidden.
-fn capture_legend(ui: &Ui, rect: Rect) {
-    egui::Area::new(ui.scope_id().with("capture_legend"))
-        .pivot(egui::Align2::CENTER_BOTTOM)
-        .fixed_pos(rect.center_bottom() - egui::vec2(0.0, 12.0))
-        .constrain_to(rect)
-        .interactable(false)
-        .show(ui.ctx(), |ui| {
-            ui.style_mut().interaction.selectable_labels = false;
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for (index, (keys, action)) in [
-                        (&["W", "A", "S", "D"][..], "move"),
-                        (&["Q", "E"], "down and up"),
-                        (&["Shift"], "faster"),
-                        (&["M", "Esc"], "release"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        if index > 0 {
-                            ui.add_space(10.0);
-                        }
-                        ui.spacing_mut().item_spacing.x = 3.0;
-                        for key in keys {
-                            crate::widgets::keycap(ui, key);
-                        }
-                        ui.add_space(2.0);
-                        ui.label(action);
-                    }
-                });
-            });
-        });
 }
 fn pick(world: &mut World, ray: Ray3d) -> Option<Entity> {
     let owners: std::collections::HashMap<_, _> = world

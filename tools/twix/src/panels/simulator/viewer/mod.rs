@@ -2,13 +2,15 @@
 //! launches workers, or stops the match on drop.
 mod controls;
 mod field;
+mod referee;
 mod robot;
 mod viewport;
 mod visual;
 
 use crate::{backend::RobotBackend, remote::Session};
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui};
 use simulator_protocol::{Command, Input, Phase, RobotId, Snapshot, robot_id, robot_namespace};
+use simulator_ui::referee::short;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -25,6 +27,7 @@ pub(super) struct Viewer {
     steps: u64,
     show_workers: bool,
     show_desk: bool,
+    decisions: referee::Arrivals,
     confirm_stop: bool,
 }
 
@@ -48,6 +51,7 @@ impl Viewer {
             steps: 1,
             show_workers: false,
             show_desk: false,
+            decisions: Default::default(),
             confirm_stop: false,
         }
     }
@@ -113,6 +117,7 @@ impl Viewer {
             self.viewport = None;
             self.confirm_stop = false;
         }
+        self.decisions.observe(self.frame.as_deref(), &frame);
         self.frame = Some(frame.clone());
         if !self.can_edit(&frame)
             || !ui.input(|i| i.focused)
@@ -194,6 +199,12 @@ impl Viewer {
             egui::ScrollArea::vertical().show(ui, |ui| self.roster(ui, &frame, selected, backend));
             return;
         };
+        if let Some(game) = &scene.referee {
+            self.referee_keys(ui, &frame, game);
+            if self.show_desk {
+                self.referee_desk(ui, &frame, game, selected, backend);
+            }
+        }
         let rect = ui.available_rect_before_wrap();
         if !rect.is_finite() || rect.width() < 2. || rect.height() < 2. {
             self.cancel_inputs();
@@ -227,6 +238,11 @@ impl Viewer {
         };
         let view = self.viewport.as_mut().unwrap();
         let action = view.ui(ui, rect, &frame, &display, selected, enabled);
+        let notices = if frame.phase == Phase::Paused && !view.interacting() {
+            simulator_ui::paused_chip(ui, rect)
+        } else {
+            rect
+        };
         if let Some(id) = action.selection
             && let Err(error) = backend.set_namespace(robot_namespace(id))
         {
@@ -237,6 +253,13 @@ impl Viewer {
                 self.cancel_inputs();
                 break;
             }
+        }
+        if let Some(event) = scene
+            .referee
+            .as_ref()
+            .and_then(|game| game.decisions.first())
+        {
+            simulator_ui::referee::toast(ui, notices, event, self.decisions.age(0));
         }
         if frame.phase == Phase::Running
             || self.held.is_some()
@@ -252,18 +275,6 @@ impl Drop for Viewer {
         self.cancel_inputs();
         self.session.close_panel();
     }
-}
-
-fn short(id: RobotId) -> String {
-    format!(
-        "{}{}",
-        if id.team == simulator_protocol::TeamId::Hulks {
-            "H"
-        } else {
-            "O"
-        },
-        id.number
-    )
 }
 
 fn player_color(frame: &Snapshot, id: RobotId) -> egui::Color32 {
@@ -282,17 +293,6 @@ fn player_color(frame: &Snapshot, id: RobotId) -> egui::Color32 {
         })
 }
 
-fn clock(tick: u64) -> RichText {
-    let ms = tick.saturating_mul(simulator_protocol::STEP_NS as u64) / 1_000_000;
-    RichText::new(format!(
-        "{:02}:{:02}.{:03}",
-        ms / 60_000,
-        (ms / 1000) % 60,
-        ms % 1000
-    ))
-    .monospace()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,19 +301,58 @@ mod tests {
         tests::{serve, snapshot},
     };
     use egui::{Context, Event, FullOutput, PointerButton, Pos2, RawInput, Rect, epaint::Shape};
-    use simulator_protocol::scene::{Referee, RefereeCall, SceneEdit};
-    use std::sync::Mutex;
+    use simulator_protocol::scene::{Decision, Referee, RefereeCall, SceneEdit};
+    use std::sync::{Mutex, mpsc};
     use tokio::{
         runtime::Handle,
         time::{sleep, timeout},
     };
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    async fn operator(
+        state: Arc<Mutex<Snapshot>>,
+    ) -> (Context, RobotBackend, Viewer, mpsc::Receiver<Command>) {
+        let id = state.lock().unwrap().players[0].id;
+        let (address, commands) = serve(state);
+        let context = Context::default();
+        let backend = RobotBackend::new_scoped(
+            Handle::current(),
+            None,
+            robot_namespace(id),
+            Some(IDLE_SCOPE.into()),
+        )
+        .await
+        .unwrap();
+        let remote = Remote::connect(address, &context, false);
+        let viewer = Viewer::new(remote.session);
+        assert!(matches!(
+            commands.recv_timeout(WAIT).unwrap(),
+            Command::Acquire
+        ));
+        timeout(WAIT, async {
+            while !viewer.session.client.has_lease() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        (context, backend, viewer, commands)
+    }
 
     fn button(output: &FullOutput, label: &str) -> Pos2 {
         output
             .shapes
             .iter()
             .find_map(|shape| match &shape.shape {
-                Shape::Text(text) if text.galley.text() == label => {
+                Shape::Text(text)
+                    if text.galley.text() == label
+                        || text
+                            .galley
+                            .text()
+                            .strip_suffix(label)
+                            .is_some_and(|p| p.ends_with(' ')) =>
+                {
                     Some(Rect::from_min_size(text.pos, text.galley.size()).center())
                 }
                 _ => None,
@@ -338,34 +377,207 @@ mod tests {
         ]
     }
 
+    fn referee(id: RobotId) -> Referee {
+        Referee {
+            enabled: true,
+            score: [0; 2],
+            budgets: [1200; 2],
+            returns: vec![],
+            phase: "First half".into(),
+            state: "Set".into(),
+            clock: "10:00".into(),
+            secondary_clock: None,
+            stopped: false,
+            set_play: String::new(),
+            kicking: Some(id.team),
+            next: Some(RefereeCall::Whistle),
+            allowed: vec![RefereeCall::Whistle],
+            penalties: Vec::new(),
+            decisions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn only_new_decisions_in_the_same_match_trigger_notifications() {
+        let mut frame = snapshot();
+        let mut game = referee(frame.players[0].id);
+        let decision = |text: &str| Decision {
+            tick: frame.tick,
+            text: text.into(),
+            accepted: true,
+            automatic: false,
+        };
+        game.decisions = vec![decision("Play stopped"), decision("Kickoff")];
+        frame.scene.as_mut().unwrap().referee = Some(game.clone());
+        let mut log = referee::Arrivals::default();
+        log.observe(None, &frame);
+        assert_eq!(log.age(0), Duration::MAX);
+
+        // The bounded log discarded the oldest event. The paused tick is unchanged.
+        let mut resumed = frame.clone();
+        game.decisions.pop();
+        game.decisions.insert(0, decision("Play resumed"));
+        resumed.scene.as_mut().unwrap().referee = Some(game);
+        log.observe(Some(&frame), &resumed);
+        let age = log.age(0);
+        assert!(age < Duration::MAX);
+        assert_eq!(log.age(1), Duration::MAX);
+        log.observe(Some(&resumed), &resumed);
+        assert!(log.age(0) >= age);
+        let mut other = resumed.clone();
+        other.session.push_str("-new");
+        log.observe(Some(&resumed), &other);
+        assert_eq!(log.age(0), Duration::MAX);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn referee_desk_reserves_space_beside_or_below_the_scene() {
+        let mut frame = snapshot();
+        let id = frame.players[0].id;
+        frame.scene.as_mut().unwrap().referee = Some(referee(id));
+        let (context, backend, mut viewer, _commands) = operator(Arc::new(Mutex::new(frame))).await;
+        for width in [1060., 590.] {
+            let draw = |viewer: &mut Viewer, events| {
+                let mut area = Rect::NOTHING;
+                let output = context.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 700.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.horizontal(|ui| viewer.header(ui, &backend));
+                        viewer.ui(ui, &backend);
+                        area = ui.available_rect_before_wrap();
+                    },
+                );
+                (area, output)
+            };
+            let toggle = |area: Rect, output: &FullOutput| {
+                if width >= 760. {
+                    return click(button(output, "Referee desk"));
+                }
+                let key = |pressed| Event::Key {
+                    key: egui::Key::R,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                vec![Event::PointerMoved(area.center()), key(true), key(false)]
+            };
+            draw(&mut viewer, vec![]);
+            let (full, output) = draw(&mut viewer, vec![]);
+            draw(&mut viewer, toggle(full, &output));
+            let (scene, output) = draw(&mut viewer, vec![]);
+            if width > 760. {
+                assert!(
+                    scene.width() < full.width() - 240.,
+                    "desk must dock on the right"
+                );
+                assert_eq!(scene.height(), full.height());
+            } else {
+                assert!(
+                    scene.height() < full.height() - 100.,
+                    "desk must dock at the bottom"
+                );
+                assert_eq!(scene.width(), full.width());
+            }
+            assert!(!scene.contains(button(&output, "Automatic calls")));
+            draw(&mut viewer, toggle(scene, &output));
+            assert_eq!(draw(&mut viewer, vec![]).0, full);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn live_telemetry_keeps_toolbar_targets_and_viewport_in_place() {
+        let frame = snapshot();
+        let id = frame.players[0].id;
+        let (context, backend, mut viewer, _commands) =
+            operator(Arc::new(Mutex::new(frame.clone()))).await;
+        let mut later = frame.clone();
+        later.tick = 3_654_321;
+        later.scene.as_mut().unwrap().sampled_tick = later.tick;
+        later.actual_speed = 12.35;
+        later.limiting = Some(id);
+        for width in [1150., 830., 760., 640., 590., 485.] {
+            let mut draw = |snapshot: &Snapshot| {
+                let mut bottom = 0.;
+                let output = context.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 700.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| viewer.controls(ui, snapshot, Some(id), &backend));
+                        });
+                        bottom = ui.cursor().top();
+                    },
+                );
+                (output, bottom)
+            };
+            draw(&frame);
+            let (before, top) = draw(&frame);
+            let (after, new_top) = draw(&later);
+            let mut paused = later.clone();
+            paused.phase = Phase::Paused;
+            let (stopped, paused_top) = draw(&paused);
+            for label in ["Workers", "Stand", "Step"] {
+                assert_eq!(
+                    button(&before, label),
+                    button(&after, label),
+                    "{label} moved as the telemetry changed at width {width}"
+                );
+                assert_eq!(
+                    button(&before, label),
+                    button(&stopped, label),
+                    "{label} moved on pause at width {width}"
+                );
+            }
+            assert_eq!(top, new_top, "viewport shifted at width {width}");
+            assert_eq!(
+                top, paused_top,
+                "viewport shifted on pause at width {width}"
+            );
+            assert!(
+                !after.shapes.iter().any(|s| matches!(&s.shape,
+                    Shape::Text(t) if t.galley.text().ends_with(" ms")
+                )),
+                "snapshot age belongs in the timing details"
+            );
+            if width >= 590. {
+                let mut kickoff = frame.clone();
+                let mut game = referee(id);
+                game.phase = "1st half".into();
+                game.state = "Initial".into();
+                game.next = Some(RefereeCall::Kickoff);
+                kickoff.scene.as_mut().unwrap().referee = Some(game.clone());
+                let (initial, _) = draw(&kickoff);
+                game.state = "Ready".into();
+                game.next = Some(RefereeCall::Set);
+                game.set_play = "Kickoff".into();
+                game.secondary_clock = Some("0:45".into());
+                kickoff.scene.as_mut().unwrap().referee = Some(game);
+                let (ready, _) = draw(&kickoff);
+                assert_eq!(
+                    button(&initial, "Step"),
+                    button(&ready, "Step"),
+                    "restart details shifted the simulation controls at width {width}"
+                );
+            }
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn match_toolbar_submits_actions_and_cancels_a_hold_on_focus_loss() {
-        let wait = Duration::from_secs(5);
         let mut frame = snapshot();
         frame.phase = Phase::Paused;
         let id = frame.players[0].id;
         let state = Arc::new(Mutex::new(frame));
-        let (address, commands) = serve(state.clone());
-        let next = || commands.recv_timeout(wait).expect("no viewer command");
-        let context = Context::default();
-        let backend = RobotBackend::new_scoped(
-            Handle::current(),
-            None,
-            robot_namespace(id),
-            Some(IDLE_SCOPE.into()),
-        )
-        .await
-        .unwrap();
-        let remote = Remote::connect(address, &context, false);
-        let mut viewer = Viewer::new(remote.session.clone());
-        assert!(matches!(next(), Command::Acquire));
-        timeout(wait, async {
-            while !remote.session.client.has_lease() {
-                sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
+        let (context, backend, mut viewer, commands) = operator(state.clone()).await;
+        let session = viewer.session.clone();
+        let next = || commands.recv_timeout(WAIT).expect("no viewer command");
         let mut draw = |events, focused| {
             context.run_ui(
                 RawInput {
@@ -410,26 +622,9 @@ mod tests {
             commands.recv_timeout(Duration::from_millis(100)).is_err(),
             "cancelled button re-fired on release"
         );
-        state.lock().unwrap().scene.as_mut().unwrap().referee = Some(Referee {
-            enabled: true,
-            score: [0; 2],
-            budgets: [1200; 2],
-            returns: vec![],
-            phase: "First half".into(),
-            state: "Set".into(),
-            clock: "10:00".into(),
-            secondary_clock: None,
-            stopped: false,
-            set_play: String::new(),
-            kicking: Some(id.team),
-            next: Some(RefereeCall::Whistle),
-            allowed: vec![RefereeCall::Whistle],
-            penalties: Vec::new(),
-            decisions: Vec::new(),
-        });
-        timeout(wait, async {
-            while remote
-                .session
+        state.lock().unwrap().scene.as_mut().unwrap().referee = Some(referee(id));
+        timeout(WAIT, async {
+            while session
                 .client
                 .snapshot()
                 .unwrap()

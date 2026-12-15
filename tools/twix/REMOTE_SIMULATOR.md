@@ -23,13 +23,15 @@ In a running Twix built with `remote-simulator`, use **Settings → Simulator �
 
 ## Operate and inspect
 
-- **Run** and **Pause** control the shared match. Space toggles playback when the simulator pane has focus. **Step** advances one 2 ms physics tick. **Advance** runs an exact number of ticks. Select a requested speed and watch the actual rate, limiting player and snapshot age. The pose tick identifies the sampled body transforms. Hover over the clock to see the last command acknowledgement, tick and revision.
-- Select a robot by clicking its mesh or label, choosing a player in the toolbar, or editing the namespace. The ROS-Z panels follow that selection. Use **Parameter**, **Logs**, **Behavior Tree**, **Text**, **Plot**, **Map** or **3D Map** as in a local session. Text discovers optional topic schemas from the active worker. If a compiled panel cannot decode a changed schema it reports the affected topic.
-- Use the scroll wheel over the field to zoom. **Fly camera** or M captures the mouse. Move with WASD, descend or rise with Q/E, hold Shift for more speed and press Escape to release. **Fit field** restores the starting view. Camera motion stays on the laptop.
+- Use **Run** or **Pause** to control the shared match. Space toggles playback in the simulator pane. **Step** advances one 2 ms physics tick. **Advance** runs an exact number of ticks. Hover over the elapsed clock for the snapshot age, actual speed, limiting player, match tick, pose sample tick, scene revision and last command acknowledgement. These details are also in **Workers**.
+- For a match with the built-in referee, click **Referee desk** beside the scoreboard or press **R** with the pointer over the simulator. The desk docks to the right of the field, or below it in a narrow pane. Drag the divider to resize it. Click a player number to inspect that robot, use the gavel to apply a penalty, or open **Award** for a team restart. The decision log stays in the desk. Press **R** again to close it.
+- **N** issues the next referee call shown on the scoreboard. **Shift+Space** stops or resumes play while simulation time continues. An external GameController owns its clock and calls, so those matches have no built-in referee desk.
+- Select a robot by clicking its mesh or badge, choosing a player in the toolbar or editing the namespace. Badges stay above each head, even when they overlap. A click selects the top badge. To reach one underneath, use the player selector or the desk. The ROS-Z panels follow that selection. Use **Parameter**, **Logs**, **Behavior Tree**, **Text**, **Plot**, **Map** or **3D Map** as in a local session. Text discovers optional topic schemas from the active worker. If a compiled panel cannot decode a changed schema it reports the affected topic.
+- Use the scroll wheel over the field to zoom. **Fly camera** or M captures the mouse. Move with WASD, descend or rise with Q/E, hold Shift for more speed and press Escape to release. The **Fit field** icon beside **Fly camera** restores automatic framing when the pane or desk changes size. A manually positioned camera stays where you put it. Camera motion stays on the laptop.
 - Drag a ball along the ground plane. Click a robot's body to show its handles, then drag an axis arrow or rotation ring. Release to place the object or press Escape to cancel. A drag pauses the backend at a tick boundary. **Reset pose** returns the selected player to its slot. Outside automatic refereeing, **Add ball** and Delete on a selected ball edit the ball list.
-- **F1**, **Stand** and **Walk** send button edges to the selected worker. Hold timing uses wall time. The standalone **Whistle** lasts 750 ms of simulation time. For a match with a built-in referee use **Referee desk** for automatic decisions, restarts, penalties and match calls. An external GameController continues to use its own wall clock.
+- **F1**, **Stand** and **Walk** send button edges to the selected worker. Hold timing uses wall time. The standalone **Whistle** lasts 750 ms of simulation time.
 - **Workers** shows individual states, placement, timing, command freshness, builds and recorder health. Expand **Worker details** for model hashes, the worker-local recording directory, drop counts, localization and UDP statistics. A recording path belongs to the displayed host. Recording starts and ends on the workers independently of Twix.
-- **Release control** makes the simulator available to another operator. **Take control** requests the lease. Closing the last simulator pane releases control and leaves the match running. Reopen it with **Settings → Show simulator**. **Stop match…** asks for confirmation before ending the match and finalizing recordings.
+- **Workers → Release control** makes the simulator available to another operator. **Take control** requests the lease. Spectators can still select players and read the desk. Closing the last simulator pane releases control and leaves the match running. Reopen it with **Settings → Show simulator**. **Stop match…** asks for confirmation before ending the match and finalizing recordings.
 
 On connection loss the viewer retries automatically. A stale snapshot disables controls. An operator reconnecting to the same match waits for the previous connection's lease to expire, then requests a new one. The controls stay disabled until the server confirms the new lease. If the server restarted or another viewer took control, use **Take control** when available. Check the current pose and run state before resuming.
 
@@ -51,13 +53,14 @@ target/debug/simulator-robot --server sim.lan:7600 --robot /hulks/3 --replace "$
 ## Verify the viewer
 
 ```sh
+cargo test --locked -p simulator-ui
 cargo test --locked -p twix --features remote-simulator --bin twix
 cargo test --locked -p egui_bevy --lib
 # On a machine with a WGPU adapter, including a software Vulkan adapter
 cargo test --locked -p twix --features remote-simulator --bin twix gpu_remote_match -- --ignored --nocapture
 ```
 
-The loopback replacement test uses a viewer protocol fixture and two real ROS-Z worker contexts with the same namespace. The GPU test renders the remote scene into Twix and drives pointer events through picking, dragging, commit and cancellation. These tests do not measure multi-host throughput.
+The layout tests open and close the docked referee desk and check that changing telemetry leaves the controls in place. The GPU test renders the remote scene, selects overlapping badges, drags objects, commits or cancels an edit and verifies camera framing after resizing. The loopback replacement test uses a viewer protocol fixture and two real ROS-Z worker contexts with the same namespace. Multi-host throughput requires a separate LAN trial.
 
 ## Repeat the desktop acceptance test
 

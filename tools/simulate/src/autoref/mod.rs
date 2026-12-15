@@ -4,8 +4,8 @@ mod calls;
 mod desk;
 mod engine;
 mod physics;
-#[cfg(feature = "distributed")]
-mod remote;
+#[cfg(any(feature = "distributed", feature = "local"))]
+mod presentation;
 mod stuck;
 #[cfg(test)]
 mod tests;
@@ -20,14 +20,14 @@ use crate::RefereeMode;
 use crate::RobotId;
 use crate::TeamId;
 #[cfg(feature = "local")]
-pub(crate) use calls::{name, short};
-#[cfg(feature = "local")]
-pub(crate) use desk::team_color;
+pub(crate) use calls::short;
 pub(crate) use engine::{Ball, Engine, Robot, Snapshot};
 use game_controller_core::{
     timer::{SignedDuration, Timer},
     types::{Game, Phase, Side, State},
 };
+#[cfg(feature = "local")]
+pub(crate) use simulator_ui::referee::team_color;
 use std::sync::{Arc, Mutex};
 
 pub(crate) fn side(team: TeamId) -> Side {
@@ -176,10 +176,7 @@ impl AutoRef {
     /// Penalty state and calls for the selected player in the panel header.
     #[cfg(feature = "local")]
     pub fn player_calls(&self, ui: &mut eframe::egui::Ui, id: RobotId) {
-        let mut engine = self.engine.lock().unwrap();
-        desk::penalty_status(ui, engine.core.get_game(false), id);
-        desk::penalty_menu(ui, &mut engine, id, false);
-        desk::release_button(ui, &mut engine, id);
+        desk::player_calls(ui, &mut self.engine.lock().unwrap(), id);
     }
     #[cfg(feature = "local")]
     pub fn shortcut(&self, stop: bool, next: bool) {

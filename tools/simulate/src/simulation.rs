@@ -159,19 +159,6 @@ impl Speed {
             .find(|speed| speed.factor() == factor)
             .ok_or_else(|| color_eyre::eyre::eyre!("Invalid playback speed {factor}"))
     }
-
-    #[cfg(feature = "local")]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Quarter => "¼×",
-            Self::Half => "½×",
-            Self::Normal => "1×",
-            Self::Double => "2×",
-            Self::Quadruple => "4×",
-            Self::Octuple => "8×",
-            Self::Sixteenfold => "16×",
-        }
-    }
 }
 struct Playback {
     speed: AtomicU8,

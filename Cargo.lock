@@ -9975,6 +9975,7 @@ dependencies = [
  "serde_yaml",
  "sha2 0.10.9",
  "simulator-protocol",
+ "simulator-ui",
  "socket2 0.6.5",
  "support_foot_estimator",
  "team_ball_filter",
@@ -10011,6 +10012,15 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "simulator-ui"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "egui_material_icons",
+ "simulator-protocol",
 ]
 
 [[package]]
@@ -11001,6 +11011,7 @@ dependencies = [
  "serde_json",
  "simulate",
  "simulator-protocol",
+ "simulator-ui",
  "tempfile",
  "thiserror 2.0.21",
  "tikv-jemallocator",

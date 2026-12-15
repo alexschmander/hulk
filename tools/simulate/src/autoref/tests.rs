@@ -882,13 +882,13 @@ fn automatic_referee_robot_roundtrip_and_physical_penalty_handling() {
         let rate = physical / elapsed;
         assert!(
             rate > 0.05 && rate < speed.factor() * 1.1,
-            "{}: achieved {rate}",
-            speed.label()
+            "{}×: achieved {rate}",
+            speed.factor()
         );
         assert!(worker.poll().is_none());
         eprintln!(
-            "speed {}: {rate:.2}x actual; physics, robotics and controller agree",
-            speed.label()
+            "speed {}×: {rate:.2}x actual; physics, robotics and controller agree",
+            speed.factor()
         );
         rates.push(rate);
     }
