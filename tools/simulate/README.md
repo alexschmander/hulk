@@ -30,9 +30,8 @@ Vision and microphone processing remain out of scope.
 ## Run
 
 Fetch Git LFS assets, including the K1 meshes and `etc/neural_networks/*.onnx`.
-The simulator needs MuJoCo 3.9 and a compatible ONNX Runtime shared library.
-`mujoco-rs` downloads MuJoCo during the first build.
-The repository development shell sets `ORT_LIB_PATH` to the ONNX Runtime library directory and `ORT_PREFER_DYNAMIC_LINK=1`. Outside that shell, set both variables before building and make the library available to the runtime loader.
+On supported hosts, the first simulator build downloads and caches MuJoCo 3.9 and a prebuilt ONNX Runtime. Run it with network access.
+The repository development shell supplies its own ONNX Runtime. To use a local shared library outside that shell, set `ORT_LIB_PATH` to its directory and `ORT_PREFER_DYNAMIC_LINK=1` before building. Make that directory available to the runtime loader when launching.
 
 ```sh
 ./twix --simulator /hulks/1
@@ -51,7 +50,7 @@ twix --simulator /hulks/1
 The repository launcher defaults to `${XDG_CACHE_HOME:-$HOME/.cache}/mujoco-rs`.
 For a direct Cargo or Pepsi build, set `MUJOCO_DOWNLOAD_DIR` before building if you use the download cache.
 Keep that cache after installation. On Linux, Twix records the selected MuJoCo library directory in its runtime search path, so the installed executable does not need the shell launcher or `LD_LIBRARY_PATH`.
-The ONNX Runtime library, robot assets, parameters, and models are still required as described above and in **Parameter and model paths**.
+See **Parameter and model paths** for the robot assets, parameters, and models needed at runtime.
 Robot N uses global Zenoh prefix `hulk_simulator/hulks/N` and ROS namespace `/hulks/N`, including raw Booster topics, discovery, parameters and RPCs.
 The top-left namespace selector switches Twix and simulator body controls between `/hulks/1` through `/hulks/5` and `/opponents/1` through `/opponents/5`.
 The namespace selector autocompletes live graph namespaces, including robots discovered across the simulator scopes.
@@ -467,16 +466,15 @@ MCAP replay is topic playback and does not reconstruct a deterministic physics r
 
 ## Agent access through MCP
 
-Run `./simulator-mcp` from an MCP client as a local stdio server. It launches its own headless simulator worker. The launcher sets the MuJoCo library path; the same models and ONNX Runtime setup described above are required. Scene rendering requires headless EGL. Use the same ONNX Runtime library directory for building and running the server.
+Run `./simulator-mcp` from an MCP client as a local stdio server. It launches its own headless simulator worker. The launcher sets the MuJoCo library path. The same models and ONNX Runtime options described above apply. Scene rendering requires headless EGL.
 
-Example client configuration (replace the repository and library paths):
+Example client configuration (replace the repository path):
 
 ```json
 {
   "mcpServers": {
     "simulator": {
-      "command": "/path/to/hulk/simulator-mcp",
-      "env": { "ORT_LIB_PATH": "/path/to/lib", "ORT_PREFER_DYNAMIC_LINK": "1", "LD_LIBRARY_PATH": "/path/to/lib" }
+      "command": "/path/to/hulk/simulator-mcp"
     }
   }
 }
