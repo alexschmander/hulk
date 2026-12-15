@@ -160,6 +160,8 @@ Resume continues from that time without catching up elapsed wall time; pose rese
 A new robot initializes against stationary sensor samples on a private logical clock starting ten seconds before the current match time.
 The warm-up starts on the team's field side so an away player does not see a spurious half-turn at handover.
 While waiting for a joint command, the simulator publishes each stationary timestamp once.
+During catch-up it waits for both a current motor packet and a behavior command at most one policy cycle old.
+This keeps a slow behavior task from accumulating stale commands while the motion loop is still producing packets.
 Initial players initialize concurrently; dynamic additions serialize player allocation and startup.
 Its control loop completes the startup sequence, then catches up to the match clock before joining the common scene in Initial.
 This warm-up never advances the existing match or rewinds the new robot's time; startup recordings can precede the match's displayed time zero.
