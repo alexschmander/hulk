@@ -96,6 +96,7 @@ members = [
   "tools/pepsi",
   "tools/robot_logs",
   "tools/robot_viewer",
+  "tools/simulate",
   "tools/tensorrt-compile",
   "tools/twix",
   "tools/widget_gallery",
@@ -271,6 +272,7 @@ serde_json = "1.0.138"
 serial_test = "3.0"
 sha2 = "0.10.8"
 simba = "0.9.0"
+simulate = { path = "tools/simulate" }
 simulation_message = { path = "crates/simulation_message" }
 smallvec = "1.14.0"
 socket2 = { version = "0.6.4", features = ["all"] }
@@ -282,6 +284,7 @@ system_info = { path = "crates/nodes/system_info" }
 team_ball_filter = { path = "crates/nodes/team_ball_filter" }
 tempfile = "3.17.0"
 thiserror = "2.0.11"
+tikv-jemallocator = "0.7"
 time_to_reach_kick_position = { path = "crates/nodes/time_to_reach_kick_position" }
 tokio = { version = "1.47.1", features = ["full"] }
 tokio-tungstenite = "0.26.1"

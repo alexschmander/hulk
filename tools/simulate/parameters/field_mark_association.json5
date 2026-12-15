@@ -1,0 +1,8 @@
+{
+  pose_hint: {
+    // Synthetic detections have no pixel noise by default. Allow sparse pairs
+    // after acquisition, but reject large errors against the predicted landmark.
+    healthy_min_inliers: 2,
+    max_reprojection_error_px: 20.0,
+  },
+}
