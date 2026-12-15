@@ -7,6 +7,16 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
+/// Goal frame in local coordinates, including the outer edges of the posts.
+pub fn goal_bounds(inner_width: f32, depth: f32, height: f32, post_diameter: f32) -> Aabb {
+    let radius = post_diameter / 2.0;
+    let half_width = inner_width / 2.0 + post_diameter;
+    Aabb::from_min_max(
+        Vec3::new(-depth - radius, 0.0, -half_width),
+        Vec3::new(radius, height + radius, half_width),
+    )
+}
+
 /// Frame a horizontal rectangle, including its tallest object, at 45 degrees.
 pub fn fit_camera(
     half_length: f32,

@@ -1,13 +1,17 @@
-//! Typed projection of the same upstream referee desk used by the local panel.
+//! Present one GameController state to the local desk and to remote viewers.
 //! Availability in a snapshot is advisory. The core checks legality again at use.
+#[cfg(feature = "distributed")]
+use super::AutoRef;
 use super::{
-    AutoRef, Engine,
+    Engine,
     calls::{self, Call},
     clock,
     engine::Origin,
     halftime, side, team, timer_running,
 };
-use crate::{RobotId, TeamId};
+use crate::RobotId;
+#[cfg(any(feature = "distributed", test))]
+use crate::TeamId;
 use game_controller_core::types::{
     Penalty as PlayerState, PenaltyCall, Phase, PlayerNumber, SetPlay, Side,
 };
@@ -21,7 +25,7 @@ fn tick(time: Duration) -> u64 {
     (time.as_nanos() / STEP_NS as u128) as u64
 }
 
-fn operator_call(command: RefereeCall) -> Option<Call> {
+pub(super) fn operator_call(command: RefereeCall) -> Option<Call> {
     use RefereeCall as Wire;
     Some(match command {
         Wire::Enable(_) => return None,
@@ -84,6 +88,7 @@ const MATCH_CALLS: [RefereeCall; 11] = [
     RefereeCall::AddMinute,
 ];
 
+#[cfg(any(feature = "distributed", test))]
 fn desk_calls(roster: &[RobotId]) -> impl Iterator<Item = RefereeCall> + '_ {
     MATCH_CALLS
         .into_iter()
@@ -99,6 +104,7 @@ fn desk_calls(roster: &[RobotId]) -> impl Iterator<Item = RefereeCall> + '_ {
         }))
 }
 
+#[cfg(feature = "distributed")]
 impl AutoRef {
     pub(crate) fn away(&self, team: TeamId) -> bool {
         self.engine.lock().unwrap().away(team)
@@ -129,6 +135,7 @@ impl AutoRef {
 }
 
 impl Engine {
+    #[cfg(any(feature = "distributed", test))]
     fn desk_snapshot(&mut self, roster: &[RobotId]) -> Referee {
         let mut allowed = vec![RefereeCall::Enable(!self.enabled)];
         allowed.extend(
@@ -136,6 +143,14 @@ impl Engine {
                 operator_call(candidate).is_some_and(|call| self.allowed(call))
             }),
         );
+        let mut game = self.desk_view(roster, 32);
+        game.allowed = allowed;
+        game
+    }
+
+    /// The local UI checks legality lazily for visible controls. Only the open
+    /// decision log needs to copy the history.
+    pub(super) fn desk_view(&self, roster: &[RobotId], history: usize) -> Referee {
         let game = self.core.get_game(false);
         let next = Call::next(game).and_then(|next| {
             MATCH_CALLS
@@ -191,21 +206,25 @@ impl Engine {
             set_play: calls::set_play_label(game.set_play).into(),
             kicking: game.kicking_side.map(team),
             next,
-            allowed,
+            allowed: Vec::new(),
             penalties,
             decisions: self
                 .events
                 .iter()
                 .rev()
-                .take(32)
-                .map(|event| Decision {
-                    tick: tick(event.time),
-                    text: event.text.clone(),
-                    automatic: event.origin == Origin::Automatic,
-                    accepted: event.accepted,
-                })
+                .take(history)
+                .map(decision)
                 .collect(),
         }
+    }
+}
+
+pub(super) fn decision(event: &super::engine::Event) -> Decision {
+    Decision {
+        tick: tick(event.time),
+        text: event.text.clone(),
+        automatic: event.origin == Origin::Automatic,
+        accepted: event.accepted,
     }
 }
 

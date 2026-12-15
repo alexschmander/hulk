@@ -21,7 +21,7 @@ check_graph() {
     done
     echo "$name passed ($(wc -l <<<"$graph") packages)"
 }
-graphics='bevy_render bevy_winit wgpu eframe egui'
+graphics='bevy_render bevy_winit wgpu eframe egui simulator-ui'
 inference='ort ort-sys motion_inference'
 check_graph protocol 'serde' "$graphics $inference tokio bevy mujoco-rs ros-z" \
     -p simulator-protocol
@@ -29,5 +29,5 @@ check_graph server 'simulator-protocol mujoco-rs' "$graphics $inference" \
     -p simulate --no-default-features --features physics,distributed
 check_graph robot 'simulator-protocol motion_inference ort' "$graphics bevy mujoco-rs" \
     -p simulate --no-default-features --features robot,distributed
-check_graph viewer 'simulator-protocol bevy_render' "$inference simulate mujoco-rs" \
+check_graph viewer 'simulator-protocol simulator-ui bevy_render' "$inference simulate mujoco-rs" \
     -p twix --features remote-simulator

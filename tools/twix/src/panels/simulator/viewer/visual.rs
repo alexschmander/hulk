@@ -135,9 +135,40 @@ impl Frames {
 
 #[derive(Resource)]
 pub struct CameraHome {
-    pub field: Field,
-    pub aspect: f32,
-    pub requested: bool,
+    field: Field,
+    aspect: f32,
+    framing: Framing,
+}
+
+enum Framing {
+    Fit,
+    Fitted,
+    Manual,
+}
+
+impl CameraHome {
+    pub fn new(field: Field, aspect: f32) -> Self {
+        Self {
+            field,
+            aspect,
+            framing: Framing::Fit,
+        }
+    }
+
+    pub fn fit(&mut self) {
+        self.framing = Framing::Fit;
+    }
+
+    pub fn manual(&mut self) {
+        self.framing = Framing::Manual;
+    }
+
+    pub fn resize(&mut self, aspect: f32) {
+        if self.aspect != aspect && matches!(self.framing, Framing::Fitted) {
+            self.fit();
+        }
+        self.aspect = aspect;
+    }
 }
 
 pub fn camera(
@@ -149,7 +180,7 @@ pub fn camera(
         &mut Camera,
     )>,
 ) {
-    if !home.requested {
+    if !matches!(home.framing, Framing::Fit) {
         return;
     }
     for (mut orbit, mut pose, projection, mut camera) in &mut cameras {
@@ -166,7 +197,7 @@ pub fn camera(
                 projection.fov,
                 home.aspect,
             );
-            home.requested = false;
+            home.framing = Framing::Fitted;
         }
     }
 }
@@ -347,6 +378,11 @@ impl Models {
             goals,
             bodies: HashMap::new(),
         })
+    }
+
+    pub fn head(&self, id: simulator_protocol::RobotId) -> Option<Entity> {
+        let head = LINKS.iter().position(|link| link.body == "Head_2")?;
+        self.bodies.get(&ObjectId::Robot(id))?.get(head).copied()
     }
 
     pub fn update(&mut self, world: &mut World, scene: &Scene) {

@@ -263,26 +263,19 @@ impl Simulator {
         {
             world.resource::<SharedPhysics>().toggle_mode();
         }
-        ui.label(RichText::new(clock(team.now().duration_since(self.started))).monospace())
-            .on_hover_text("Simulation time since start; it stops while paused");
-        let mut speed = self.physics.speed();
-        let speed_picker = egui::ComboBox::from_id_salt("simulation_speed")
-            .width(64.0)
-            .selected_text(format!("{} speed", speed.label()))
-            .show_ui(ui, |ui| {
-                for option in simulation::Speed::ALL {
-                    ui.selectable_value(&mut speed, option, option.label());
-                }
-            });
-        speed_picker.response.on_hover_text(
-            "Physics, robotics and the automatic GameController run at the selected speed. Faster targets depend on available compute.",
-        );
-        self.physics.set_speed(speed);
         let actual = self.physics.actual_speed();
+        simulator_ui::elapsed(ui, team.now().duration_since(self.started)).on_hover_text(format!(
+            "Simulation time since start. It stops while paused.\n{actual:.2}× actual speed"
+        ));
+        let mut speed = self.physics.speed();
+        if let Some(factor) = simulator_ui::speed_picker(ui, speed.factor())
+            && let Ok(next) = simulation::Speed::from_factor(factor)
+        {
+            speed = next;
+            self.physics.set_speed(speed);
+        }
         if !paused && actual > 0.0 {
-            ui.weak(format!("{actual:.2}× actual")).on_hover_text(
-                "Simulated seconds per real second, measured over the last half second",
-            );
+            simulator_ui::actual_speed(ui, actual, None, 190.0);
         }
         if team.referee().is_none() && speed != simulation::Speed::Normal {
             ui.weak("External GC stays at 1×")
@@ -413,22 +406,7 @@ impl Simulator {
             ));
         }
         let led = exists.then(|| selected.local().led_color()).flatten();
-        ui.weak("LED");
-        let (rect, response) = ui.allocate_exact_size(egui::vec2(28.0, 16.0), egui::Sense::hover());
-        let color = led.map_or(ui.visuals().faint_bg_color, |color| {
-            egui::Color32::from_rgb(color.r, color.g, color.b)
-        });
-        ui.painter().rect_filled(rect, 2.0, color);
-        ui.painter().rect_stroke(
-            rect,
-            2.0,
-            ui.visuals().widgets.noninteractive.bg_stroke,
-            egui::StrokeKind::Inside,
-        );
-        response.on_hover_text(led.map_or_else(
-            || "LED: no active command".to_owned(),
-            |color| format!("LED: RGB ({}, {}, {})", color.r, color.g, color.b),
-        ));
+        simulator_ui::led(ui, led.map(|color| [color.r, color.g, color.b]));
         ui.separator();
         ui.add_enabled_ui(self.physics.ready() && exists, |ui| {
             if let Err(error) = self.buttons.ui(ui, selected.local()) {
@@ -520,11 +498,13 @@ impl Simulator {
             .view()
             .mode
             == SimulationMode::Paused;
-        if paused && self.physics.ready() && !self.viewport.captured() {
-            paused_chip(ui, rect);
-        }
+        let notices = if paused && self.physics.ready() && !self.viewport.captured() {
+            simulator_ui::paused_chip(ui, rect)
+        } else {
+            rect
+        };
         if let Some(referee) = team.referee() {
-            referee.toast(ui, rect);
+            referee.toast(ui, notices);
         }
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(16));
@@ -533,85 +513,18 @@ impl Simulator {
     /// Referee shortcuts while the pointer is over the panel: Shift+Space stops or resumes
     /// play, N takes the next match step and R toggles the desk.
     fn referee_keys(&mut self, ui: &mut Ui, referee: &autoref::AutoRef) {
-        if !ui.rect_contains_pointer(ui.max_rect())
-            || ui.ctx().text_edit_focused()
-            || egui::Popup::is_any_open(ui.ctx())
-            || self.viewport.captured()
-        {
-            return;
-        }
-        let (stop, next, desk) = ui.input_mut(|input| {
-            (
-                consume_fresh_key(input, egui::Modifiers::SHIFT, egui::Key::Space),
-                consume_fresh_key(input, egui::Modifiers::NONE, egui::Key::N),
-                consume_fresh_key(input, egui::Modifiers::NONE, egui::Key::R),
-            )
-        });
-        if desk {
-            self.desk = !self.desk;
-        }
+        let (stop, next) = simulator_ui::referee_keys(ui, self.viewport.captured(), &mut self.desk);
         referee.shortcut(stop, next);
     }
 
     fn desk_ui(&mut self, ui: &mut Ui, team: &team::Team, referee: &autoref::AutoRef) {
         let robots: Vec<_> = team.members().iter().map(|member| member.id).collect();
-        let frame = egui::Frame::new()
-            .fill(ui.visuals().panel_fill)
-            .inner_margin(egui::Margin::symmetric(10, 8));
-        let content = |ui: &mut Ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| referee.desk(ui, &robots, self.selected))
-                .inner
-        };
-        // Beside the scene when there is room, below it in narrow panels.
-        let selection = if ui.available_width() >= 760.0 {
-            egui::Panel::right("simulator_referee_desk")
-                .frame(frame)
-                .default_size(310.0)
-                .size_range(260.0..=480.0)
-                .show(ui, content)
-                .inner
-        } else {
-            egui::Panel::bottom("simulator_referee_desk_narrow")
-                .frame(frame)
-                .resizable(true)
-                .default_size(240.0)
-                .size_range(120.0..=(ui.available_height() * 0.6).max(140.0))
-                .show(ui, content)
-                .inner
-        };
+        let selection =
+            simulator_ui::referee_panel(ui, |ui| referee.desk(ui, &robots, self.selected));
         if selection.is_some() {
             self.selection = selection;
         }
     }
-}
-
-/// Marks a paused simulation in the scene, where its stillness is otherwise ambiguous.
-fn paused_chip(ui: &Ui, rect: egui::Rect) {
-    egui::Area::new(ui.scope_id().with("paused_chip"))
-        .pivot(egui::Align2::LEFT_TOP)
-        .fixed_pos(rect.left_top() + egui::vec2(10.0, 10.0))
-        .constrain_to(rect)
-        .interactable(false)
-        .show(ui.ctx(), |ui| {
-            ui.style_mut().interaction.selectable_labels = false;
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    ui.label(RichText::new(icons::ICON_PAUSE.codepoint).strong());
-                    ui.label(RichText::new("Simulation paused").strong());
-                    ui.add_space(4.0);
-                    widgets::keycap(ui, "Space");
-                    ui.weak("to run");
-                });
-            });
-        });
-}
-
-fn clock(elapsed: std::time::Duration) -> String {
-    let seconds = elapsed.as_secs_f64();
-    format!("{}:{:04.1}", (seconds / 60.0).floor(), seconds % 60.0)
 }
 
 /// The same storage-buffer limit used by Twix's legacy Bevy panels.
@@ -626,57 +539,5 @@ pub fn configure_renderer(options: &mut eframe::NativeOptions) {
                 .max_storage_buffers_per_shader_stage = 9;
             descriptor
         });
-    }
-}
-
-fn consume_fresh_key(
-    input: &mut egui::InputState,
-    modifiers: egui::Modifiers,
-    key: egui::Key,
-) -> bool {
-    let fresh = input.events.iter().any(|event| matches!(event,
-        egui::Event::Key { key: event_key, modifiers: event_modifiers, pressed: true, repeat: false, .. }
-            if *event_key == key && event_modifiers.matches_logically(modifiers)));
-    // Consume repeats too, so another handler cannot interpret them as a fresh action.
-    input.consume_key(modifiers, key);
-    fresh
-}
-
-#[cfg(test)]
-mod shortcut_tests {
-    use super::*;
-    #[test]
-    fn next_requires_release_before_another_press() {
-        let context = egui::Context::default();
-        let press = |pressed: bool, repeat: bool| {
-            let raw = egui::RawInput {
-                events: vec![egui::Event::Key {
-                    key: egui::Key::N,
-                    physical_key: None,
-                    pressed,
-                    repeat,
-                    modifiers: egui::Modifiers::NONE,
-                }],
-                ..Default::default()
-            };
-            let mut advance = false;
-            let _ = context.run_ui(raw, |ctx| {
-                advance = ctx.input_mut(|input| {
-                    consume_fresh_key(input, egui::Modifiers::NONE, egui::Key::N)
-                });
-            });
-            advance
-        };
-        assert!(press(true, false));
-        assert!(
-            !press(true, true),
-            "OS key repeat must not advance the referee"
-        );
-        assert!(
-            !press(true, false),
-            "egui must also detect an unmarked held-key repeat"
-        );
-        assert!(!press(false, false));
-        assert!(press(true, false));
     }
 }

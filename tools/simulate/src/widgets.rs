@@ -1,81 +1,13 @@
 //! Presentational pieces shared by the Simulator panel's setup and running views.
 use eframe::egui::{
-    self, Color32, CornerRadius, Margin, Pos2, Rect, Response, RichText, Role, Sense, Stroke,
-    StrokeKind, Ui, UiBuilder, WidgetInfo,
+    self, Color32, CornerRadius, Pos2, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind,
+    Ui, UiBuilder, WidgetInfo,
 };
 use egui_material_icons::icons;
 
 use crate::{FieldConfiguration, Profile};
 
-/// A toolbar button whose accessible name stays readable when only its icon is shown.
-pub fn action(ui: &mut Ui, icon: &str, label: &str, compact: bool) -> Response {
-    let text = if compact {
-        icon.to_owned()
-    } else {
-        format!("{icon} {label}")
-    };
-    let response = ui.add(egui::Button::new(text));
-    let response = if compact {
-        response.on_hover_text(label)
-    } else {
-        response
-    };
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
-    response
-}
-
-/// The emphasized action of a view, styled like Twix's timeline transport.
-pub fn primary(ui: &mut Ui, icon: &str, label: &str) -> Response {
-    let response = ui.add(
-        egui::Button::new(format!("{icon} {label}"))
-            .fill(ui.visuals().selection.bg_fill)
-            .min_size(egui::vec2(0.0, 26.0)),
-    );
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
-    response
-}
-
-/// Places trailing controls at the right edge, wrapping first when the row is full.
-pub fn trailing<R>(ui: &mut Ui, width: f32, content: impl FnOnce(&mut Ui) -> R) -> R {
-    if ui.available_width() < width {
-        ui.end_row();
-    }
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), content)
-        .inner
-}
-
-pub fn error_banner(ui: &mut Ui, message: &str) {
-    let color = ui.visuals().error_fg_color;
-    egui::Frame::new()
-        .fill(color.gamma_multiply(0.12))
-        .stroke(Stroke::new(1.0, color.gamma_multiply(0.5)))
-        .corner_radius(4)
-        .inner_margin(Margin::symmetric(8, 6))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_top(|ui| {
-                ui.label(RichText::new(icons::ICON_ERROR.codepoint).color(color));
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(message).color(ui.visuals().strong_text_color()),
-                    )
-                    .wrap(),
-                );
-            });
-        });
-}
-
-/// A key legend chip, e.g. for the fly camera's shortcuts.
-pub fn keycap(ui: &mut Ui, key: &str) {
-    egui::Frame::new()
-        .fill(ui.visuals().extreme_bg_color)
-        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(3)
-        .inner_margin(Margin::symmetric(5, 1))
-        .show(ui, |ui| {
-            ui.label(RichText::new(key).size(11.0).strong());
-        });
-}
+pub use simulator_ui::{action, error_banner, keycap, primary, trailing};
 
 /// Select a cumulative profile preset.
 fn profile_ladder(ui: &mut Ui, selected: &mut Profile) -> Response {

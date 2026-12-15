@@ -25,6 +25,7 @@ local = [
   "dep:memmap2",
   "dep:rmcp",
   "dep:ros-z-debug",
+  "dep:simulator-ui",
 ]
 physics = [
   "dep:bevy",
@@ -90,6 +91,7 @@ distributed = [
 
 [dependencies]
 simulator-protocol = { workspace = true }
+simulator-ui = { workspace = true, optional = true }
 bincode = { workspace = true }
 clap = { optional = true, workspace = true }
 toml = { optional = true, workspace = true }

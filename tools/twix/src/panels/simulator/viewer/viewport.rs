@@ -2,7 +2,7 @@ use super::{
     player_color, short,
     visual::{self, CameraHome, Models, object_pose, pose, transform},
 };
-use bevy::prelude::*;
+use bevy::{camera::primitives::Aabb, prelude::*};
 use eframe::{
     egui::{self, Color32, Key, Pos2, Rect, Stroke, Ui},
     egui_wgpu::RenderState,
@@ -12,9 +12,11 @@ use egui_bevy::{
     viewport::{CameraView, DragGeometry, FlyCamera, Handle as HandleKind, gizmo, pick_handle},
 };
 use simulator_protocol::{
-    Command, Phase, RobotId, Snapshot, TeamId,
-    scene::{Field, LINKS, ObjectId, Pose, Scene, SceneEdit},
+    Command, RobotId, Snapshot, TeamId,
+    scene::{Field, ObjectId, Pose, Scene, SceneEdit},
 };
+
+use simulator_ui::badges::{self, PlayerBadge};
 
 #[derive(Default)]
 pub(super) struct Action {
@@ -50,11 +52,7 @@ impl Viewport {
                 brightness: 550.,
                 ..default()
             })
-            .insert_resource(CameraHome {
-                field,
-                aspect,
-                requested: true,
-            })
+            .insert_resource(CameraHome::new(field, aspect))
             .add_systems(PreUpdate, visual::camera);
         widget.bevy_app.finish();
         widget.bevy_app.cleanup();
@@ -78,23 +76,31 @@ impl Viewport {
         self.drag.take().is_some_and(|drag| drag.moving)
     }
 
+    pub fn captured(&self) -> bool {
+        self.fly.captured()
+    }
+
     pub fn interacting(&self) -> bool {
         self.drag.is_some() || self.fly.captured()
     }
 
-    pub fn toolbar(&mut self, ui: &mut Ui) {
-        if ui.selectable_label(self.fly.captured(), "Fly camera")
-            .on_hover_text("M to fly, Esc to release. Use WASD to move, Q/E to descend or rise and Shift for extra speed.")
-            .clicked()
-        {
+    pub fn toolbar(&mut self, ui: &mut Ui, compact: bool) {
+        if simulator_ui::fly_camera(ui, self.fly.captured(), compact).clicked() {
             self.fly.capture(ui.ctx(), !self.fly.captured());
         }
-        if ui.button("Fit field").clicked() {
+        if simulator_ui::action(
+            ui,
+            egui_material_icons::icons::ICON_FIT_SCREEN.codepoint,
+            "Fit field",
+            true,
+        )
+        .clicked()
+        {
             self.widget
                 .bevy_app
                 .world_mut()
                 .resource_mut::<CameraHome>()
-                .requested = true;
+                .fit();
         }
     }
 
@@ -109,9 +115,14 @@ impl Viewport {
     ) -> Action {
         let mut action = Action::default();
         let world = self.widget.bevy_app.world_mut();
-        world.resource_mut::<CameraHome>().aspect = rect.aspect_ratio();
+        world
+            .resource_mut::<CameraHome>()
+            .resize(rect.aspect_ratio());
         self.models.update(world, scene);
         let flying = self.fly.input(ui, rect, world);
+        if flying {
+            world.resource_mut::<CameraHome>().manual();
+        }
         let changed = self.inspected != selected;
         if changed {
             self.inspected = selected;
@@ -192,6 +203,7 @@ impl Viewport {
                 let step = (scroll * 0.002).clamp(-0.3, 0.3) * camera.translation.y.abs().max(0.5);
                 camera.translation += *ray.direction * step;
                 camera.translation.y = camera.translation.y.max(0.04);
+                world.resource_mut::<CameraHome>().manual();
             }
         }
         if pressed && hovered && self.drag.is_none() {
@@ -310,79 +322,42 @@ impl Viewport {
                 );
             }
         }
-        let head = LINKS.iter().position(|link| link.body == "Head_2").unwrap();
+        let world = self.widget.bevy_app.world();
         for robot in &scene.robots {
-            let top = transform(robot.links[head]).translation + Vec3::Y * 0.17;
-            let Some(point) = view.project(top) else {
+            let Some(head) = self.models.head(robot.id).and_then(|entity| {
+                view.project_bounds(
+                    world.get::<Aabb>(entity)?,
+                    world.get::<GlobalTransform>(entity)?,
+                )
+            }) else {
                 continue;
             };
-            let rect = label_rect(point, view.rect, &self.labels);
-            if !view.rect.intersects(rect) {
-                continue;
-            }
-            let background = player_color(frame, robot.id);
-            if rect.center_bottom().distance(point) > 9. {
-                painter.line_segment(
-                    [rect.center_bottom(), point],
-                    Stroke::new(1.5, Color32::WHITE),
+            let status = frame
+                .players
+                .iter()
+                .find(|p| p.id == robot.id)
+                .and_then(|p| p.status.as_ref());
+            let badge = PlayerBadge {
+                id: robot.id,
+                color: player_color(frame, robot.id),
+                led: status
+                    .and_then(|s| s.led)
+                    .map_or(Color32::GRAY, |[r, g, b]| Color32::from_rgb(r, g, b)),
+                selected: selected == Some(robot.id),
+            };
+            if badge.selected
+                && let Some(status) = status
+            {
+                motion_vectors(
+                    &painter,
+                    view,
+                    transform(robot.pose),
+                    status,
+                    scene.balls.first().map(|b| b.pose.position_m[2]),
                 );
             }
-            let player = frame.players.iter().find(|player| player.id == robot.id);
-            let status = player.and_then(|p| p.status.as_ref());
-            let led = status
-                .and_then(|s| s.led)
-                .map_or(Color32::GRAY, |[r, g, b]| Color32::from_rgb(r, g, b));
-            if selected == Some(robot.id) {
-                painter.rect_stroke(
-                    rect.expand(3.),
-                    6.,
-                    Stroke::new(2., Color32::WHITE),
-                    egui::StrokeKind::Outside,
-                );
-                if let Some(status) = status {
-                    motion_vectors(
-                        &painter,
-                        view,
-                        transform(robot.pose),
-                        status,
-                        scene.balls.first().map(|b| b.pose.position_m[2]),
-                    );
-                }
-            }
-            let brightness =
-                u16::from(background.r()) + u16::from(background.g()) + u16::from(background.b());
-            painter.rect_filled(rect, 4., background);
-            painter.rect_stroke(
-                rect,
-                4.,
-                Stroke::new(1., Color32::BLACK),
-                egui::StrokeKind::Inside,
-            );
-            painter.text(
-                rect.center() - egui::vec2(0., 2.),
-                egui::Align2::CENTER_CENTER,
-                short(robot.id),
-                egui::FontId::proportional(15.),
-                if brightness > 390 {
-                    Color32::BLACK
-                } else {
-                    Color32::WHITE
-                },
-            );
-            let lamp = Rect::from_min_size(
-                rect.left_bottom() + egui::vec2(4., -5.),
-                egui::vec2(31., 3.),
-            );
-            painter.rect_filled(lamp.expand(1.), 2., Color32::from_black_alpha(180));
-            painter.rect_filled(lamp, 1., led);
-            self.labels.push((rect, robot.id));
-            if !self.fly.captured() {
-                ui.interact(rect, ui.scope_id().with(robot.id), egui::Sense::hover())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(format!(
-                        "Inspect /{}. Click its body to show the pose handles.",
-                        robot.id
-                    ));
+            if let Some(visible) = badge.paint(ui, view.rect, head, !self.fly.captured()) {
+                self.labels.push((visible, robot.id));
             }
         }
         if let Some(object) = self.selected
@@ -431,16 +406,10 @@ impl Viewport {
                 );
             }
         }
-        let label = if self.fly.captured() {
-            "WASD move   ·   Q/E height   ·   Shift faster   ·   Esc release"
+        if self.fly.captured() {
+            simulator_ui::capture_legend(ui, view.rect);
         } else if self.drag.is_some() {
-            "Release to place   ·   Esc to cancel"
-        } else if frame.phase == Phase::Paused {
-            "Paused"
-        } else {
-            ""
-        };
-        if !label.is_empty() {
+            let label = "Release to place   ·   Esc to cancel";
             let position = view.rect.left_bottom() + egui::vec2(12., -12.);
             let font = egui::FontId::proportional(13.);
             let galley = painter.layout_no_wrap(label.to_string(), font, Color32::WHITE);
@@ -455,60 +424,35 @@ impl Viewport {
     }
 }
 
-/// Keep adjacent players selectable even when a whole team is lined up on the touchline.
-fn label_rect(point: Pos2, viewport: Rect, occupied: &[(Rect, RobotId)]) -> Rect {
-    let ideal = Rect::from_center_size(point - egui::vec2(0., 19.), egui::vec2(39., 24.));
-    for row in 0..=occupied.len() {
-        for dx in [0., 8., -8., 16., -16., 24., -24.] {
-            let candidate = ideal.translate(egui::vec2(dx, -34. * row as f32));
-            if viewport.contains_rect(candidate)
-                && !occupied
-                    .iter()
-                    .any(|(rect, _)| rect.expand(7.).intersects(candidate))
-            {
-                return candidate;
-            }
-        }
-    }
-    ideal
-}
-
 fn goal_badges(painter: &egui::Painter, view: &CameraView, frame: &Snapshot, scene: &Scene) {
     let hulks_away = frame
         .players
         .iter()
         .find_map(|p| Some(p.status.as_ref()?.away == (p.id.team == TeamId::Hulks)))
         .unwrap_or(false);
+    let field = scene.field;
+    let bounds = egui_bevy::viewport::goal_bounds(
+        field.goal_inner_width,
+        field.goal_depth,
+        field.goal_height,
+        field.goal_post_diameter,
+    );
     for goal in scene.goals {
-        let origin = transform(goal).translation;
-        let Some(top) = view.project(origin + Vec3::Y * scene.field.goal_height) else {
+        let transform = transform(goal);
+        let Some(rect) = view.project_bounds(&bounds, &GlobalTransform::from(transform)) else {
             continue;
         };
-        let (team, label) = if (origin.x > 0.) == hulks_away {
-            (TeamId::Hulks, "HULKs")
+        let team = if (transform.translation.x > 0.) == hulks_away {
+            TeamId::Hulks
         } else {
-            (TeamId::Opponents, "Opponents")
+            TeamId::Opponents
         };
         let id = frame
             .players
             .iter()
             .find(|p| p.id.team == team)
             .map_or(RobotId { team, number: 1 }, |p| p.id);
-        let color = player_color(frame, id);
-        let font = egui::FontId::proportional(13.);
-        let text = painter.layout_no_wrap(label.to_string(), font, Color32::WHITE);
-        let rect =
-            Rect::from_center_size(top - egui::vec2(0., 27.), text.size() + egui::vec2(16., 8.));
-        painter.rect_filled(rect, 5., Color32::from_black_alpha(185));
-        painter.rect_filled(
-            Rect::from_min_size(
-                rect.left_bottom() - egui::vec2(0., 3.),
-                egui::vec2(rect.width(), 3.),
-            ),
-            1.5,
-            color,
-        );
-        painter.galley(rect.min + egui::vec2(8., 3.), text, Color32::WHITE);
+        badges::goal(painter, rect, team, player_color(frame, id));
     }
 }
 
@@ -560,13 +504,20 @@ mod tests {
     #[ignore = "requires a working WGPU adapter"]
     async fn gpu_remote_match_draw_select_drag_commit_and_cancel() {
         let renderer = headless_renderer().await;
-        let frame = snapshot();
+        let mut frame = snapshot();
+        // Two heads at the same projected position must keep their labels
+        // anchored. A click selects the last badge painted at that point.
+        let robots = &mut frame.scene.as_mut().unwrap().robots;
+        let mut teammate = robots[0].clone();
+        teammate.id = RobotId::FIRST;
+        robots.push(teammate);
         let scene = frame.scene.as_ref().unwrap();
         let mut viewport = Viewport::new(renderer.clone(), scene.field, 4. / 3.).unwrap();
         let context = egui::Context::default();
-        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 600.));
+        let screen = std::cell::Cell::new(Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 600.)));
         let draw = |viewport: &mut Viewport, events: Vec<Event>, enabled: bool| {
             let mut action = Action::default();
+            let screen = screen.get();
             let mut rect = screen;
             let output = context.run_ui(
                 RawInput {
@@ -602,7 +553,9 @@ mod tests {
             .project(transform(scene.balls[0].pose).translation)
             .unwrap();
         let point = center + egui::vec2(50., 0.);
-        let (label, robot) = viewport.labels[0];
+        let (label, robot) = viewport.labels[1];
+        assert_eq!(robot, RobotId::FIRST);
+        assert_eq!(label, viewport.labels[0].0, "overlap displaced the label");
         let (select, _) = draw(
             &mut viewport,
             vec![
@@ -636,27 +589,43 @@ mod tests {
             }
             assert!(!viewport.interacting());
         }
+        // Opening the desk reduces the scene width while the field is fitted.
+        screen.set(Rect::from_min_size(Pos2::ZERO, egui::vec2(350., 600.)));
+        draw(&mut viewport, vec![], true);
+        let (_, narrow) = draw(&mut viewport, vec![], true);
+        let fitted = CameraView::new(viewport.widget.bevy_app.world_mut(), narrow).unwrap();
+        for goal in scene.goals {
+            let point = fitted.project(transform(goal).translation).unwrap();
+            assert!(
+                narrow.contains(point),
+                "goal at {point:?} outside {narrow:?}"
+            );
+        }
+        // Once the user zooms, closing the desk must preserve their choice.
+        draw(
+            &mut viewport,
+            vec![
+                Event::PointerMoved(narrow.center()),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., 4.),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: default(),
+                },
+            ],
+            true,
+        );
+        let manual = CameraView::new(viewport.widget.bevy_app.world_mut(), narrow).unwrap();
+        assert_ne!(manual.pose, fitted.pose);
+        screen.set(rect);
+        let (_, wide) = draw(&mut viewport, vec![Event::PointerGone], true);
+        let restored = CameraView::new(viewport.widget.bevy_app.world_mut(), wide).unwrap();
+        assert_eq!(restored.pose, manual.pose);
         drop(viewport);
         renderer
             .device
             .poll(wgpu::PollType::wait_indefinitely())
             .unwrap();
-    }
-
-    #[test]
-    fn adjacent_player_labels_do_not_cover_each_other() {
-        let viewport = Rect::from_min_size(Pos2::ZERO, egui::vec2(850., 550.));
-        let mut occupied = Vec::new();
-        for index in 0..10 {
-            let point = egui::pos2(185. + 25. * index as f32, 490.);
-            let rect = label_rect(point, viewport, &occupied);
-            assert!(viewport.contains_rect(rect));
-            assert!(
-                !occupied
-                    .iter()
-                    .any(|(other, _)| other.expand(6.).intersects(rect))
-            );
-            occupied.push((rect, RobotId::FIRST));
-        }
     }
 }
