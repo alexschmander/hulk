@@ -538,7 +538,11 @@ async fn dynamic_publisher_advertises_explicit_schema_hash() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn recv_with_metadata_includes_transport_and_source_timestamps() {
-    let context = ContextBuilder::isolated_for_test()
+    let mut config = ros_z::config::isolated_config();
+    config.insert_json5("timestamping/enabled", "true").unwrap();
+    let context = ContextBuilder::default()
+        .with_namespace("/")
+        .with_zenoh_config(config)
         .build()
         .await
         .expect("Failed to create context");
@@ -872,9 +876,13 @@ async fn wait_for_cached_message<T>(cache: &Cache<T>) -> (Time, Arc<T>) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn explicit_source_time_indexes_cache_with_and_without_transport_time() -> ros_z::Result<()> {
     for enabled in [true, false] {
-        // Isolated contexts already use native Zenoh config. Override its timestamping default.
-        let context = ContextBuilder::isolated_for_test()
-            .with_json("timestamping/enabled", enabled)
+        let mut config = ros_z::config::isolated_config();
+        config
+            .insert_json5("timestamping/enabled", &enabled.to_string())
+            .unwrap();
+        let context = ContextBuilder::default()
+            .with_namespace("/")
+            .with_zenoh_config(config)
             .build()
             .await?;
         let node = context.create_node("explicit_source_time").build().await?;
