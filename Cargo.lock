@@ -8844,6 +8844,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "robot_logs"
+version = "0.1.0"
+dependencies = [
+ "color-eyre",
+ "ros-z",
+ "ros-z-schema",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "robot_viewer"
 version = "0.1.0"
 dependencies = [

@@ -94,6 +94,7 @@ members = [
   "tools/mcap-replay",
   "tools/mujoco-simulator/mujoco-rust-server",
   "tools/pepsi",
+  "tools/robot_logs",
   "tools/robot_viewer",
   "tools/tensorrt-compile",
   "tools/twix",
@@ -248,6 +249,7 @@ rand_distr = "0.5.0"
 regex = "1.11.1"
 repository = { path = "crates/repository" }
 robot = { path = "crates/robot" }
+robot_logs = { path = "tools/robot_logs" }
 ros-z = { path = "crates/ros-z", features = ["nalgebra", "ndarray"] }
 ros-z-cdr = { path = "crates/ros-z-cdr" }
 ros-z-debug = { path = "crates/ros-z-debug" }
