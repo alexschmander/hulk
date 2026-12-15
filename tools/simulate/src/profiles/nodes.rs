@@ -1,4 +1,4 @@
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use super::{Estimators, Profile};
 use color_eyre::Result;
@@ -154,81 +154,39 @@ pub(crate) const REFERENCES: &[ReferenceSpec] = {
     }
 };
 
-type Runner = fn(Arc<Context>) -> Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+type Runner =
+    fn(Arc<Context>, Option<Duration>) -> Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 pub(crate) struct NodeSpec {
     pub name: &'static str,
     pub run: Runner,
 }
 macro_rules! nodes {
-    (@run primary_state_filter) => { |ctx| primary_state_filter::run_boxed(ctx.clone(), ctx.session().clone()) };
-    (@run $node:ident) => { $node::run_boxed };
+    (@session $node:ident) => { |ctx, _| $node::run_boxed(ctx.clone(), ctx.session().clone()) };
+    (@run primary_state_filter) => { nodes!(@session primary_state_filter) };
+    (@run hardware_interface) => { nodes!(@session hardware_interface) };
+    (@run button_event_bridge) => { nodes!(@session button_event_bridge) };
+    (@run low_state_bridge) => { nodes!(@session low_state_bridge) };
+    (@run motion) => { motion::run_boxed_with_step_timeout };
+    (@run $node:ident) => { |ctx, _| $node::run_boxed(ctx) };
     ($($node:ident),* $(,)?) => { &[$(NodeSpec { name: stringify!($node), run: nodes!(@run $node) }),*] };
 }
-const COMMON: &[NodeSpec] = &[
-    NodeSpec {
-        name: "led_handler",
-        run: led_handler::run_boxed,
-    },
-    NodeSpec {
-        name: "behavior_node",
-        run: behavior_node::run_boxed,
-    },
-    NodeSpec {
-        name: "search_suggestor",
-        run: search_suggestor::run_boxed,
-    },
-    NodeSpec {
-        name: "ball_state_composer",
-        run: ball_state_composer::run_boxed,
-    },
-    NodeSpec {
-        name: "rule_obstacle_composer",
-        run: rule_obstacle_composer::run_boxed,
-    },
-    NodeSpec {
-        name: "motion",
-        run: motion::run_boxed,
-    },
-    NodeSpec {
-        name: "motion_inference",
-        run: motion_inference::run_boxed,
-    },
-    NodeSpec {
-        name: "hardware_interface",
-        run: |ctx| hardware_interface::run_boxed(ctx.clone(), ctx.session().clone()),
-    },
-    NodeSpec {
-        name: "fall_detection",
-        run: fall_detection::run_boxed,
-    },
-    NodeSpec {
-        name: "safe_pose_checker",
-        run: safe_pose_checker::run_boxed,
-    },
-    NodeSpec {
-        name: "button_event_bridge",
-        run: |ctx| button_event_bridge::run_boxed(ctx.clone(), ctx.session().clone()),
-    },
-    NodeSpec {
-        name: "button_event_handler",
-        run: button_event_handler::run_boxed,
-    },
-    NodeSpec {
-        name: "global_parameter_provider",
-        run: global_parameter_provider::run_boxed,
-    },
-    NodeSpec {
-        name: "low_state_bridge",
-        run: |ctx| low_state_bridge::run_boxed(ctx.clone(), ctx.session().clone()),
-    },
-    NodeSpec {
-        name: "whistle_filter",
-        run: whistle_filter::run_boxed,
-    },
-    NodeSpec {
-        name: "world_to_field_provider",
-        run: world_to_field_provider::run_boxed,
-    },
+const COMMON: &[NodeSpec] = nodes![
+    led_handler,
+    behavior_node,
+    search_suggestor,
+    ball_state_composer,
+    rule_obstacle_composer,
+    motion,
+    motion_inference,
+    hardware_interface,
+    fall_detection,
+    safe_pose_checker,
+    button_event_bridge,
+    button_event_handler,
+    global_parameter_provider,
+    low_state_bridge,
+    whistle_filter,
+    world_to_field_provider,
 ];
 pub(crate) const NETWORK: &[NodeSpec] = nodes![
     message_handler,

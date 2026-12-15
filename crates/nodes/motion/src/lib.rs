@@ -77,10 +77,26 @@ struct Parameters {
 }
 
 pub fn run_boxed(ctx: Arc<Context>) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
-    Box::pin(run(ctx))
+    Box::pin(run(ctx, None))
 }
 
-async fn run(ctx: Arc<Context>) -> Result<()> {
+/// A lockstep simulator can be descheduled while the node clock is frozen.
+/// Only the RPC's wall wait changes. InferenceRequest keeps its node-time
+/// deadline, and physical robots always use the configured timeout.
+pub fn run_boxed_with_step_timeout(
+    ctx: Arc<Context>,
+    step_timeout: Option<Duration>,
+) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+    Box::pin(run(ctx, step_timeout))
+}
+
+fn inference_wait(clock: &Clock, configured: Duration, step_timeout: Option<Duration>) -> Duration {
+    step_timeout
+        .filter(|_| clock.is_logical())
+        .unwrap_or(configured)
+}
+
+async fn run(ctx: Arc<Context>, step_timeout: Option<Duration>) -> Result<()> {
     let node: Arc<Node> = Arc::new(
         ctx.create_node("motion")
             .build()
@@ -206,6 +222,7 @@ async fn run(ctx: Arc<Context>) -> Result<()> {
     let clock = node.clock();
 
     let mut motion_state = MotionState {
+        step_timeout,
         head_motion: HeadMotionState::default(),
         field_dimensions,
         camera_matrix,
@@ -355,6 +372,7 @@ fn prioritize_damping(
 }
 
 struct MotionState {
+    step_timeout: Option<Duration>,
     head_motion: HeadMotionState,
     field_dimensions: Cache<FieldDimensions>,
     camera_matrix: Cache<TimeWrapper<CameraMatrix>>,
@@ -629,7 +647,10 @@ impl MotionState {
         );
         let inference_result = if do_inference {
             InferGeneric::<S>::inference_client(self)
-                .call_with_timeout_async(&command, parameters.inference_timeout)
+                .call_with_timeout_async(
+                    &command,
+                    inference_wait(clock, parameters.inference_timeout, self.step_timeout),
+                )
                 .await
         } else {
             Ok(Ok(self
@@ -705,7 +726,10 @@ impl MotionState {
         );
         let inference_result = self
             .get_up_inference_client
-            .call_with_timeout_async(&command, parameters.inference_timeout)
+            .call_with_timeout_async(
+                &command,
+                inference_wait(clock, parameters.inference_timeout, self.step_timeout),
+            )
             .await;
         Ok(match inference_result {
             Ok(Ok(joints_command)) => RobotCommand::Custom { joints_command },
@@ -852,4 +876,22 @@ enum LowerRobotCommand {
         lower_body_joints_command: LowerBodyJoints<MotorCommand>,
     },
     Damping,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_lockstep_worker_extends_the_inference_wall_wait() {
+        let configured = Duration::from_millis(40);
+        let grant = Duration::from_secs(2);
+        let logical = Clock::logical(Time::from_nanos(0));
+        assert_eq!(inference_wait(&logical, configured, Some(grant)), grant);
+        assert_eq!(inference_wait(&logical, configured, None), configured);
+        assert_eq!(
+            inference_wait(&Clock::wallclock(), configured, Some(grant)),
+            configured
+        );
+    }
 }

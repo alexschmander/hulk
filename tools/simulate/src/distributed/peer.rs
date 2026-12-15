@@ -233,7 +233,14 @@ impl Peer {
             .try_send(Work::Sample(Box::new(step)))
             .map_err(|e| format!("Worker unavailable: {e}"))
     }
-    pub(super) fn wait(&self, deadline: Instant, stopped: &AtomicBool) -> Result<Response, String> {
+    pub(super) fn wait(
+        &self,
+        sent: Instant,
+        timeout: Duration,
+        stopped: &AtomicBool,
+    ) -> Result<Response, String> {
+        let deadline = sent + timeout;
+        let expired = || format!("{} ms shared step deadline exceeded", timeout.as_millis());
         loop {
             if stopped.load(Ordering::Acquire) {
                 return Err("Match stopped".into());
@@ -244,6 +251,7 @@ impl Peer {
                 .rx
                 .recv_timeout(remaining.min(Duration::from_millis(2)))
             {
+                Ok(Ok(response)) if response.received > deadline => return Err(expired()),
                 Ok(result) => return result,
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(self
@@ -251,7 +259,7 @@ impl Peer {
                         .unwrap_or_else(|| "Worker disconnected".into()));
                 }
                 Err(RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
-                    return Err("100 ms shared step deadline exceeded".into());
+                    return Err(expired());
                 }
                 Err(RecvTimeoutError::Timeout) => {}
             }
@@ -337,7 +345,7 @@ fn serve(
     answers: &Sender<Result<Response, String>>,
 ) -> Result<()> {
     wire.stream()
-        .set_read_timeout(Some(Duration::from_secs(2)))?;
+        .set_read_timeout(Some(super::STEP_TIMEOUT + Duration::from_secs(1)))?;
     loop {
         let next = if latest.stopping.load(Ordering::Acquire) {
             Ok(Work::Stop)

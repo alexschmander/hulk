@@ -164,6 +164,7 @@ pub fn run() -> Result<()> {
         )?;
         let adapter = runtime.block_on(Adapter::connect(relay, &ticket.session, id, &instance))?;
         let settings = RobotSettings {
+            step_timeout: Some(super::STEP_TIMEOUT),
             shared_ball: Some(ticket.ball.clone()),
             clock: Clock::logical(Time::from_nanos(target_ns) - STARTUP_WARMUP),
             scope: simulator_protocol::scope(id, &instance),

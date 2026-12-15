@@ -83,9 +83,14 @@ This stops after detecting the fall and leaves `recovered` null.
   verifies the penalty placement and timer, score, team budgets, peer
   identities and the new player's response to the penalty and its release.
 - `lost` terminates the new child after a clean commit, checks the vacant
-  slot blocks play and recovers with a fresh process. `jitter`, `stall` and
-  `stop_blocked` exercise delays, a suspended worker and stopping during a
-  pending tick. `restart` abruptly kills the owned server, verifies worker
+  slot blocks play and recovers with a fresh process.
+- `jitter` suspends one worker for 1.15 seconds across a single step. It
+  checks for one sample and a fresh command from every original player at
+  the same clock boundary, then repeats shorter delays during playback.
+  `stall` keeps the worker suspended through the shared two-second deadline
+  and checks the final scene and recordings. `stop_blocked` checks that Stop
+  interrupts a pending tick after 150 ms.
+- `restart` abruptly kills the owned server, verifies worker
   shutdown and reuses the endpoint for a fresh match. The new server must
   reject a request addressed to the previous session.
   `disk` uses a temporary per-process file limit on an owned MCAP

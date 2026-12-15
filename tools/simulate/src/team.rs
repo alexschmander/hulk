@@ -473,6 +473,7 @@ impl Team {
         let io = Robotics::new_robot(
             configuration,
             RobotSettings {
+                step_timeout: None,
                 #[cfg(feature = "distributed")]
                 shared_ball: None,
                 lease: self.local()._lease.clone(),

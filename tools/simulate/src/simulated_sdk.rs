@@ -82,8 +82,10 @@ pub(crate) async fn finish_actuator_cycle(
     mut updates: watch::Receiver<Control>,
     previous: u64,
     stopped: &std::sync::atomic::AtomicBool,
+    step_timeout: Option<std::time::Duration>,
 ) -> Result<(), String> {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
+    let deadline =
+        tokio::time::Instant::now() + step_timeout.unwrap_or(std::time::Duration::from_millis(100));
     loop {
         if updates.borrow_and_update().actuator_cycle_ready(previous)
             || stopped.load(std::sync::atomic::Ordering::Acquire)
@@ -347,7 +349,7 @@ mod tests {
             ..Default::default()
         });
         let stopped = std::sync::atomic::AtomicBool::new(false);
-        let cycle = finish_actuator_cycle(receiver, 7, &stopped);
+        let cycle = finish_actuator_cycle(receiver, 7, &stopped, None);
         tokio::pin!(cycle);
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(5), &mut cycle)
@@ -365,6 +367,32 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(feature = "distributed")]
+    async fn delayed_worker_waits_for_a_fresh_packet_in_the_same_grant() {
+        let (sender, receiver) = watch::channel(Control {
+            mode: RobotMode::Custom,
+            command: Some(LowCommand::default()),
+            command_sequence: 7,
+            ..Default::default()
+        });
+        let stopped = std::sync::atomic::AtomicBool::new(false);
+        let cycle = finish_actuator_cycle(
+            receiver,
+            7,
+            &stopped,
+            Some(crate::distributed::STEP_TIMEOUT),
+        );
+        tokio::pin!(cycle);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(150), &mut cycle)
+                .await
+                .is_err()
+        );
+        sender.send_modify(|control| control.command_sequence += 1);
+        cycle.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn stale_custom_packet_has_a_bounded_wait() {
         let (_sender, receiver) = watch::channel(Control {
             mode: RobotMode::Custom,
@@ -372,7 +400,7 @@ mod tests {
             ..Default::default()
         });
         let stopped = std::sync::atomic::AtomicBool::new(false);
-        let result = finish_actuator_cycle(receiver, 0, &stopped).await;
+        let result = finish_actuator_cycle(receiver, 0, &stopped, None).await;
         assert_eq!(
             result.unwrap_err(),
             "Timed out waiting for a fresh simulator actuator packet"
@@ -388,7 +416,7 @@ mod tests {
                 ..Default::default()
             });
             let stopped = std::sync::atomic::AtomicBool::new(false);
-            let cycle = finish_actuator_cycle(receiver, 0, &stopped);
+            let cycle = finish_actuator_cycle(receiver, 0, &stopped, None);
             tokio::pin!(cycle);
             assert!(
                 tokio::time::timeout(std::time::Duration::from_millis(2), &mut cycle)

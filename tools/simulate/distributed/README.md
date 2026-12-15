@@ -235,18 +235,31 @@ other workers. Observation settings remain local to the selected player.
 Only one viewer holds simulator controls. Closing it releases the lease and
 held buttons and cancels any in-progress drag or replacement. The server
 continues to own the match. A lost player at a confirmed pause leaves a
-vacant slot. Replace it before resuming. Suspending a laptop that owns a
-running player can stop the entire match. A missing, invalid or late in-flight
-response fails that session at the last acknowledged tick. The shared
-deadline is 100 ms. Start a fresh session after an unreconciled step or
-router failure.
+vacant slot. Replace it before resuming.
 
-Leave spare CPU capacity on every participant. The production walk inference
-call can time out at 40 ms, before the match deadline. If the motion panel
-reports an emergency stop, inspect that instance's structured logs and the
-slowest player's timing. Pause before suspending a worker or using its host
-for a large build. Resume with a healthy stack in a fresh session if the
-match failed.
+### Recovering from a slow frame
+
+During playback the server waits up to **two seconds of wall time** for all
+players together. It keeps the original tick open. A delayed worker can
+return its fresh command and play continues automatically. No grant is
+resent, no step is skipped and the simulation still advances by 2 ms.
+The server logs `Recovered slow tick` with the last player to reply and
+the delay when a step recovers after 100 ms. Check that player's round-trip
+and actuator wait times in **Workers** if this happens often.
+
+Update the server and every worker together, including any laptop worker.
+Older workers can still time out locally after 100 ms. The distributed
+worker gives motion inference the same wall-time allowance as the actuator
+wait. The configured inference deadline still applies in simulation time
+(40 ms by default). Local simulation and physical robots keep their existing
+timeouts. Twix uses the same protocol as before.
+
+An invalid reply, a disconnect during a step or a missing reply at the
+two-second deadline fails the session at the last complete tick. Start a
+fresh match after such a failure. **Stop** interrupts the wait. Leave spare
+CPU capacity on every participant and pause before suspending a laptop that
+owns a player. If the motion panel reports an emergency stop, inspect that
+instance's structured logs and the slowest player's timing.
 
 For a failure at tick zero, inspect the failed instance's `logs.jsonl`
 on the worker. A cancelled sibling can have a different error. Look for
