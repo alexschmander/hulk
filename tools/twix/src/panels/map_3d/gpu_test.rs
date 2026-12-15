@@ -12,6 +12,28 @@ use crate::{
     panel::{Panel, PanelCreationContext, PanelUiContext},
 };
 
+pub(in crate::panels) async fn headless_renderer() -> RenderState {
+    let mut config = WgpuConfiguration::default();
+    let WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup else {
+        panic!("expected default WGPU device creation");
+    };
+    // Match Twix's Bevy device limit.
+    let previous = setup.device_descriptor.clone();
+    setup.device_descriptor = Arc::new(move |adapter| {
+        let mut descriptor = previous(adapter);
+        descriptor
+            .required_limits
+            .max_storage_buffers_per_shader_stage = 9;
+        descriptor
+    });
+    let instance = config.wgpu_setup.new_instance().await;
+    let render_state = RenderState::create(&config, &instance, None, Default::default())
+        .await
+        .expect("headless WGPU adapter/device creation failed");
+    eprintln!("GPU smoke adapter: {:?}", render_state.adapter.get_info());
+    render_state
+}
+
 // Run: cargo test -p twix gpu_multiple_tabs -- --ignored --nocapture
 #[test]
 #[ignore = "requires a working WGPU adapter"]
@@ -22,24 +44,7 @@ fn gpu_multiple_tabs() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let mut config = WgpuConfiguration::default();
-        let WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup else {
-            panic!("expected default WGPU device creation");
-        };
-        // Match Twix's Bevy device limit.
-        let previous = setup.device_descriptor.clone();
-        setup.device_descriptor = Arc::new(move |adapter| {
-            let mut descriptor = previous(adapter);
-            descriptor
-                .required_limits
-                .max_storage_buffers_per_shader_stage = 9;
-            descriptor
-        });
-        let instance = config.wgpu_setup.new_instance().await;
-        let render_state = RenderState::create(&config, &instance, None, Default::default())
-            .await
-            .expect("headless WGPU adapter/device creation failed");
-        eprintln!("GPU smoke adapter: {:?}", render_state.adapter.get_info());
+        let render_state = headless_renderer().await;
         let backend = Arc::new(
             RobotBackend::new(runtime.handle().clone(), None, "/".to_string())
                 .await

@@ -21,6 +21,8 @@ const PARAMETER_SNAPSHOT_SUFFIX: &str = "/parameter/get_snapshot";
 const REMOTE_PARAMETER_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct ParameterPanel {
+    #[cfg(feature = "remote-simulator")]
+    follows_worker: bool,
     node_editor: String,
     node: String,
     path_editor: String,
@@ -165,6 +167,8 @@ impl Default for RemoteState {
 impl Default for ParameterPanel {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "remote-simulator")]
+            follows_worker: false,
             node_editor: String::new(),
             node: String::new(),
             path_editor: String::new(),
@@ -193,6 +197,13 @@ impl Panel for ParameterPanel {
             .value
             .and_then(|value| serde_json::from_value::<SavedState>(value.clone()).ok())
             .unwrap_or_default();
+
+        #[cfg(feature = "remote-simulator")]
+        if crate::remote::Session::get(&context.egui_context).is_some()
+            && simulator_protocol::robot_id(&context.backend.namespace()).is_some()
+        {
+            return Self::for_worker(saved, &context.backend.namespace());
+        }
 
         Self {
             node_editor: saved.node.clone(),
@@ -339,6 +350,14 @@ impl Panel for ParameterPanel {
     }
 
     fn save(&self) -> Value {
+        #[cfg(feature = "remote-simulator")]
+        if self.follows_worker {
+            return json!({
+                "node": worker_relative_node(&self.node),
+                "path": self.path,
+                "layer": "",
+            });
+        }
         json!({
             "node": self.node,
             "path": self.path,
@@ -348,6 +367,22 @@ impl Panel for ParameterPanel {
 }
 
 impl ParameterPanel {
+    /// Node names entered relative to the selected player are stored internally as
+    /// absolute service names. Rebind them and discard the previous worker's live
+    /// layer directory, even when a replacement keeps the same robot number.
+    #[cfg(feature = "remote-simulator")]
+    fn for_worker(saved: SavedState, namespace: &str) -> Self {
+        let node = worker_relative_node(&saved.node);
+        Self {
+            follows_worker: true,
+            node_editor: node.to_owned(),
+            node: parameter_node_fqn(namespace, node).unwrap_or_default(),
+            path_editor: saved.path.clone(),
+            path: saved.path,
+            ..Default::default()
+        }
+    }
+
     fn commit_node(&mut self, service_names: &[String], namespace: &str) -> bool {
         let next = match resolve_parameter_node(service_names, namespace, &self.node_editor) {
             Ok(node) => node,
@@ -1098,6 +1133,17 @@ where
     } else {
         Err(eyre!("parameter node not found: {input}"))
     }
+}
+
+#[cfg(feature = "remote-simulator")]
+fn worker_relative_node(node: &str) -> &str {
+    if let Some((team, rest)) = node.strip_prefix('/').and_then(|name| name.split_once('/'))
+        && let Some((number, relative)) = rest.split_once('/')
+        && simulator_protocol::robot_id(&format!("{team}/{number}")).is_some()
+    {
+        return relative;
+    }
+    node
 }
 
 /// Fully qualified name of a node entered relative to the active namespace or
@@ -2200,6 +2246,37 @@ mod tests {
                 "path": "threshold",
                 "layer": "parameters/ros_z/robot/42",
             })
+        );
+    }
+
+    #[cfg(feature = "remote-simulator")]
+    #[test]
+    fn match_parameters_follow_selection_and_reset_instance_specific_state() {
+        let mut panel = ParameterPanel::for_worker(
+            super::SavedState {
+                node: "/hulks/3/behavior_node".into(),
+                path: "control.injected_motion_command".into(),
+                layer: "/previous/live".into(),
+            },
+            "/opponents/2",
+        );
+        assert_eq!(panel.node, "/opponents/2/behavior_node");
+        assert_eq!(panel.node_editor, "behavior_node");
+        assert_eq!(panel.path, "control.injected_motion_command");
+        assert!(panel.layer.is_empty());
+        panel.layer = "/current/live".into();
+        panel.value_revision = Some(8);
+        let settings: super::SavedState = serde_json::from_value(panel.save()).unwrap();
+        assert_eq!(settings.node, "behavior_node");
+        assert!(settings.layer.is_empty());
+        let replacement = ParameterPanel::for_worker(settings, "/opponents/2");
+        assert_eq!(replacement.node, panel.node);
+        assert_eq!(replacement.path, panel.path);
+        assert!(replacement.layer.is_empty());
+        assert!(replacement.value_revision.is_none());
+        assert_eq!(
+            super::worker_relative_node("/custom/helper"),
+            "/custom/helper"
         );
     }
 

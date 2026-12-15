@@ -512,6 +512,7 @@ fn timeout_and_global_stuck_use_the_core_restart_lifecycle() {
 }
 
 #[test]
+#[cfg(feature = "local")]
 #[ignore = "requires MuJoCo, motion models and ONNX Runtime"]
 fn automatic_referee_robot_roundtrip_and_physical_penalty_handling() {
     use crate::{
@@ -592,7 +593,7 @@ fn automatic_referee_robot_roundtrip_and_physical_penalty_handling() {
     }
     let radius = 0.11;
     let ball_parameters = team.members()[0]
-        .io
+        .local()
         .parameters
         .snapshot()
         .typed()
@@ -617,7 +618,7 @@ fn automatic_referee_robot_roundtrip_and_physical_penalty_handling() {
         for member in &members {
             caches.push(
                 member
-                    .io
+                    .local()
                     .node()
                     .subscriber::<Option<types::game_controller_state::GameControllerState>>(
                         "game_controller_state",
@@ -633,27 +634,30 @@ fn automatic_referee_robot_roundtrip_and_physical_penalty_handling() {
     let poses = runtime.block_on(async {
         let mut caches = Vec::new();
         for m in &members {
-            let pose =
-                m.io.node()
-                    .subscriber::<Isometry2<Ground, Field>>("ground_to_field")
-                    .cache(1)
-                    .build()
-                    .await
-                    .unwrap();
-            let truth =
-                m.io.node()
-                    .subscriber::<Isometry2<Ground, Field>>("ground_truth/ground_to_field")
-                    .cache(1)
-                    .build()
-                    .await
-                    .unwrap();
-            let status =
-                m.io.node()
-                    .subscriber::<types::localization::LocalizationStatus>("localization/status")
-                    .cache(1)
-                    .build()
-                    .await
-                    .unwrap();
+            let pose = m
+                .local()
+                .node()
+                .subscriber::<Isometry2<Ground, Field>>("ground_to_field")
+                .cache(1)
+                .build()
+                .await
+                .unwrap();
+            let truth = m
+                .local()
+                .node()
+                .subscriber::<Isometry2<Ground, Field>>("ground_truth/ground_to_field")
+                .cache(1)
+                .build()
+                .await
+                .unwrap();
+            let status = m
+                .local()
+                .node()
+                .subscriber::<types::localization::LocalizationStatus>("localization/status")
+                .cache(1)
+                .build()
+                .await
+                .unwrap();
             caches.push((pose, truth, status));
         }
         caches
@@ -667,7 +671,7 @@ fn automatic_referee_robot_roundtrip_and_physical_penalty_handling() {
                 "{label}: condition timeout; primary states: {:?}",
                 members
                     .iter()
-                    .map(|m| (m.id, m.io.primary.get_latest()))
+                    .map(|m| (m.id, m.local().primary.get_latest()))
                     .collect::<Vec<_>>()
             );
             thread::sleep(Duration::from_millis(10));
@@ -717,7 +721,7 @@ fn automatic_referee_robot_roundtrip_and_physical_penalty_handling() {
                 (crate::TeamId::Opponents, _) => TeamColor::Red,
             };
             member
-                .io
+                .local()
                 .jersey_color(member.id.number)
                 .is_some_and(|actual| {
                     std::mem::discriminant(&actual) == std::mem::discriminant(&expected)
@@ -798,7 +802,8 @@ fn automatic_referee_robot_roundtrip_and_physical_penalty_handling() {
     }
     wait("Finished before changing halves", &mut worker, &mut || {
         members.iter().all(|m| {
-            m.io.primary
+            m.local()
+                .primary
                 .get_latest()
                 .is_some_and(|p| *p == types::primary_state::PrimaryState::Finished)
         })
@@ -813,14 +818,18 @@ fn automatic_referee_robot_roundtrip_and_physical_penalty_handling() {
         &mut worker,
         &mut || {
             members.iter().all(|m| {
-                m.io.primary
+                m.local()
+                    .primary
                     .get_latest()
                     .is_some_and(|p| *p == types::primary_state::PrimaryState::Ready)
             })
         },
     );
     for member in &members {
-        assert_eq!(member.io.away(), member.id.team == crate::TeamId::Hulks);
+        assert_eq!(
+            member.local().away(),
+            member.id.team == crate::TeamId::Hulks
+        );
     }
     wait(
         "second-half pose agrees with the new field frame",
@@ -874,7 +883,7 @@ fn automatic_referee_robot_roundtrip_and_physical_penalty_handling() {
         assert!((physical - robotics).abs() < 0.003);
         assert!((controller - robotics).abs() < 0.003);
         for member in &members {
-            assert_eq!(member.io.now(), team.now());
+            assert_eq!(member.local().now(), team.now());
         }
         let rate = physical / elapsed;
         assert!(
@@ -895,7 +904,7 @@ fn automatic_referee_robot_roundtrip_and_physical_penalty_handling() {
     );
     let recordings: Vec<_> = members
         .iter()
-        .map(|member| member.io.recording_status().unwrap().0.to_owned())
+        .map(|member| member.local().recording_status().unwrap().0.to_owned())
         .collect();
     drop(poses);
     drop(worker);
@@ -1035,6 +1044,7 @@ fn halftime_waits_for_ball_then_switches_ends_and_observes_full_break() {
     assert_eq!(e.core.get_game(false).state, State::Finished);
 }
 
+#[cfg(feature = "local")]
 #[tokio::test]
 async fn private_controller_rejects_foreign_packets_and_accounts_both_teams() {
     use tokio::{
@@ -1437,6 +1447,55 @@ fn upstream_motion_checks_use_pose_changes_in_set_and_stop() {
     assert_eq!(
         e.core.get_game(false).teams[Side::Home][PlayerNumber::new(2)].penalty,
         Penalty::MotionInStop
+    );
+}
+
+#[cfg(feature = "distributed")]
+#[test]
+fn handover_ignores_only_the_placement_in_set_and_preserves_peer_motion() {
+    let (mut e, mut s) = fixture();
+    step(&mut e, &s, 0.01);
+    step(&mut e, &s, 45.0);
+    step(&mut e, &s, 1.1);
+    let replaced = s.robots[0].id;
+    let peer = s.robots[1].id;
+    let old_time = e.core.get_time();
+    let game = e.core.get_game(false).clone();
+    e.returns.insert((24, 1), old_time);
+    e.returns.insert((24, 2), old_time);
+    s.robots[0].position = [-1.0, 0.5, 0.65];
+    s.robots[0].yaw = std::f64::consts::FRAC_PI_2;
+    e.placed(
+        replaced,
+        simulator_protocol::scene::Pose {
+            position_m: s.robots[0].position.map(|v| v as f32),
+            orientation_xyzw: [
+                0.,
+                0.,
+                std::f32::consts::FRAC_1_SQRT_2,
+                std::f32::consts::FRAC_1_SQRT_2,
+            ],
+        },
+    );
+    assert_eq!(&game, e.core.get_game(false));
+    assert_eq!(e.core.get_time(), old_time);
+    assert!(!e.returns.contains_key(&(24, 1)));
+    assert_eq!(e.returns[&(24, 2)], old_time);
+    s.robots[1].position[0] += 0.15;
+    step(&mut e, &s, 0.1);
+    assert_eq!(
+        calls::player_penalty(e.core.get_game(false), replaced),
+        Penalty::NoPenalty
+    );
+    assert_eq!(
+        calls::player_penalty(e.core.get_game(false), peer),
+        Penalty::MotionInSet
+    );
+    s.robots[0].position[0] += 0.15;
+    step(&mut e, &s, 0.1);
+    assert_eq!(
+        calls::player_penalty(e.core.get_game(false), replaced),
+        Penalty::MotionInSet
     );
 }
 

@@ -32,6 +32,7 @@ pub(crate) enum Call {
 }
 
 /// Free kicks the operator can award, in the order of the HSL GameController.
+#[cfg(any(feature = "local", test))]
 pub(crate) const RESTARTS: [SetPlay; 6] = [
     SetPlay::ThrowIn,
     SetPlay::CornerKick,
@@ -42,6 +43,7 @@ pub(crate) const RESTARTS: [SetPlay; 6] = [
 ];
 
 /// Penalty calls in the HSL GameController's order, with the card calls last.
+#[cfg(any(feature = "local", test))]
 pub(crate) const PENALTIES: [PenaltyCall; 12] = [
     PenaltyCall::Pushing,
     PenaltyCall::IncapableRobot,
@@ -184,6 +186,7 @@ impl Call {
     }
 
     /// What the call does, for tooltips.
+    #[cfg(feature = "local")]
     pub fn hint(self, game: &Game) -> String {
         match self {
             Self::StopPlay => "Halt the match; robots must stand still".into(),

@@ -42,6 +42,8 @@ mod namespace_discovery;
 mod panel;
 mod panels;
 mod presets;
+#[cfg(feature = "remote-simulator")]
+mod remote;
 mod repaint;
 mod replay;
 mod selectable_panel_macro;
@@ -87,6 +89,10 @@ struct Arguments {
     #[arg(long, conflicts_with_all = ["zenoh_namespace", "connect"])]
     simulator: bool,
 
+    /// Attach to a running trusted-LAN match and inspect the selected robot.
+    #[arg(long, value_name = "HOST:PORT", conflicts_with_all = ["simulator", "router", "zenoh_namespace", "connect", "config"])]
+    connect_simulator: Option<String>,
+
     /// Alternative repository root for local Twix version checks.
     #[arg(long)]
     repository_root: Option<PathBuf>,
@@ -99,6 +105,9 @@ struct Arguments {
 impl Arguments {
     fn zenoh_config(&self) -> zenoh::Result<zenoh::Config> {
         // An explicit router and simulator sessions must not inherit live robot endpoints.
+        if self.connect_simulator.is_some() {
+            return Ok(ros_z::config::isolated_config());
+        }
         if let Some(endpoint) = &self.router {
             return ros_z::config::isolated_client_config(endpoint);
         }
@@ -123,6 +132,33 @@ impl Arguments {
 
 impl Arguments {
     fn transport_scope(&self) -> Result<Option<String>> {
+        if self.connect_simulator.is_some() {
+            #[cfg(feature = "remote-simulator")]
+            {
+                if let Some(name) = simulator_protocol::transport_override() {
+                    color_eyre::eyre::bail!(
+                        "Unset {name} to inspect a match on its private router"
+                    );
+                }
+                color_eyre::eyre::ensure!(
+                    self.connect_simulator
+                        .as_deref()
+                        .is_some_and(remote::valid_address),
+                    "Specify the match address as HOST:PORT"
+                );
+                color_eyre::eyre::ensure!(
+                    self.namespace
+                        .as_deref()
+                        .is_none_or(|name| simulator_protocol::robot_id(name).is_some()),
+                    "Choose a simulator namespace such as /hulks/3 or /opponents/1"
+                );
+                return Ok(Some(remote::IDLE_SCOPE.into()));
+            }
+            #[cfg(not(feature = "remote-simulator"))]
+            color_eyre::eyre::bail!(
+                "Install remote match support with `pepsi install twix --features remote-simulator`."
+            );
+        }
         if self.simulator {
             #[cfg(feature = "simulator")]
             return Ok(Some(simulate::ZENOH_NAMESPACE.to_owned()));
@@ -144,6 +180,8 @@ struct TwixApp {
     visual: Visuals,
     backend: Arc<RobotBackend>,
     runtime: tokio::runtime::Runtime,
+    #[cfg(feature = "remote-simulator")]
+    remote: Option<remote::Remote>,
     #[cfg(feature = "simulator")]
     simulator_router: Option<Arc<RobotBackend>>,
     #[cfg(feature = "simulator")]
@@ -180,12 +218,25 @@ impl TwixApp {
             log::info!("Zenoh transport namespace: {scope}");
         }
 
-        let layout = TwixLayout::load(
+        #[cfg(feature = "remote-simulator")]
+        let remote = arguments.connect_simulator.map(|address| {
+            remote::Remote::connect(
+                address,
+                &creation_context.egui_ctx,
+                arguments.namespace.is_none(),
+            )
+        });
+        #[allow(unused_mut)]
+        let mut layout = TwixLayout::load(
             creation_context.storage,
             &creation_context.egui_ctx,
             &backend,
             arguments.clear,
         );
+        #[cfg(feature = "remote-simulator")]
+        if remote.is_some() {
+            layout.show_match(&backend, &creation_context.egui_ctx);
+        }
 
         keybind_plugin::register(&creation_context.egui_ctx);
         creation_context
@@ -200,6 +251,8 @@ impl TwixApp {
         visual.set_visual(&creation_context.egui_ctx);
 
         Self {
+            #[cfg(feature = "remote-simulator")]
+            remote,
             #[cfg(feature = "simulator")]
             simulator_router: (backend.transport_scope() == Some(simulate::ZENOH_NAMESPACE))
                 .then(|| backend.clone()),
@@ -215,11 +268,31 @@ impl TwixApp {
         }
     }
     fn namespace_completions(&self) -> Vec<String> {
+        #[cfg(feature = "remote-simulator")]
+        if let Some(remote) = &self.remote {
+            return remote.namespaces();
+        }
         #[cfg(feature = "simulator")]
         if let Some(root) = &self.simulator_router {
             return root.namespace_completions();
         }
         self.backend.namespace_completions()
+    }
+
+    #[cfg(feature = "remote-simulator")]
+    fn synchronize_remote(&mut self, context: &eframe::egui::Context) {
+        if let Some(remote) = &mut self.remote
+            && let Some(backend) = remote.poll(&self.backend, context)
+        {
+            let previous = std::mem::replace(&mut self.backend, Arc::new(backend));
+            self._graph_repaint = ObservationRepaint::graph(&self.backend, context.clone());
+            self.layout.reconnect(&self.backend, context);
+            if previous.transport_scope().is_none() {
+                self.layout.show_match(&self.backend, context);
+            }
+            // Closing a Zenoh session can wait for network I/O.
+            self.runtime.spawn_blocking(move || drop(previous));
+        }
     }
 
     #[cfg(feature = "simulator")]
@@ -288,6 +361,11 @@ impl App for TwixApp {
         EguiPanel::top("top_bar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    #[cfg(feature = "remote-simulator")]
+                    if self.remote.is_some() && self.backend.transport_scope().is_none() {
+                        ui.weak("Switching to the simulator router…");
+                        return;
+                    }
                     // Follow namespace changes made elsewhere, e.g. by selecting a simulated
                     // robot, unless the operator is editing the namespace.
                     if !self.namespace_focused {
@@ -327,6 +405,37 @@ impl App for TwixApp {
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.menu_button("Settings", |ui| {
+                        #[cfg(feature = "remote-simulator")]
+                        if let Some(remote) = &self.remote {
+                            ui.label(format!("Match at {}", remote.session.address));
+                            if ui.button("Show simulator").clicked() {
+                                self.layout.show_match(&self.backend, &context);
+                                ui.close();
+                            }
+                        }
+                        #[cfg(feature = "remote-simulator")]
+                        if self.remote.is_some() || self.backend.transport_scope().is_none() {
+                            let title = if self.remote.is_some() {
+                                "Switch match"
+                            } else {
+                                "Simulator"
+                            };
+                            ui.menu_button(title, |ui| {
+                                let current = self
+                                    .remote
+                                    .as_ref()
+                                    .map(|remote| remote.session.address.as_str());
+                                if let Some(address) = remote::attach_ui(ui, current) {
+                                    self.layout.detach_match();
+                                    self.remote =
+                                        Some(remote::Remote::connect(address, &context, true));
+                                    if self.backend.transport_scope().is_some() {
+                                        self.layout.show_match(&self.backend, &context);
+                                    }
+                                    ui.close();
+                                }
+                            });
+                        }
                         ui.menu_button("Theme", |ui| {
                             ui.vertical(|ui| {
                                 for visual in Visuals::iter() {
@@ -341,6 +450,16 @@ impl App for TwixApp {
                 });
             })
         });
+
+        #[cfg(feature = "remote-simulator")]
+        self.synchronize_remote(&context);
+
+        // Never create a preset or accept simulator selections on a live peer
+        // while an attachment from Settings is opening its isolated session.
+        #[cfg(feature = "remote-simulator")]
+        if self.remote.is_some() && self.backend.transport_scope().is_none() {
+            return;
+        }
 
         self.backend.replay().update(&context, &self.backend);
 
@@ -390,8 +509,13 @@ impl App for TwixApp {
 
     fn save(&mut self, storage: &mut dyn Storage) {
         self.layout.save(storage);
-        storage.set_string("namespace", self.backend.namespace());
         storage.set_string("style", self.visual.to_string());
+        // A remote roster selection must never become the next live robot target.
+        #[cfg(feature = "remote-simulator")]
+        if self.remote.is_some() {
+            return;
+        }
+        storage.set_string("namespace", self.backend.namespace());
     }
 }
 
@@ -480,6 +604,9 @@ fn main() -> eframe::Result<()> {
                 wgpu_options,
                 ..Default::default()
             };
+            if arguments.connect_simulator.is_some() {
+                options.viewport = options.viewport.with_inner_size([1280., 800.]);
+            }
             #[cfg(feature = "simulator")]
             simulate::configure_renderer(&mut options);
             options
@@ -490,6 +617,12 @@ fn main() -> eframe::Result<()> {
             let namespace = arguments
                 .namespace
                 .clone()
+                .or_else(|| {
+                    arguments
+                        .connect_simulator
+                        .is_some()
+                        .then(|| "/hulks/1".into())
+                })
                 .or_else(|| creation_context.storage?.get_string("namespace"))
                 .unwrap_or_else(|| "/".to_string());
             let backend = runtime.block_on(RobotBackend::new_configured(
@@ -563,6 +696,7 @@ mod tests {
             config: None,
             router: None,
             simulator: false,
+            connect_simulator: None,
             zenoh_namespace: None,
             connect: vec!["not-an-endpoint".to_owned()],
             repository_root: None,
@@ -575,6 +709,99 @@ mod tests {
 #[cfg(test)]
 mod argument_tests {
     use super::*;
+
+    #[test]
+    fn remote_match_owns_its_transport() {
+        for conflict in [
+            vec!["--simulator"],
+            vec!["--connect", "tcp/127.0.0.1:7447"],
+            vec!["--router", "tcp/127.0.0.1:7447"],
+            vec!["--zenoh-namespace", "live"],
+            vec!["--config", "live.json5"],
+        ] {
+            let args = ["twix", "--connect-simulator", "lab:7600"]
+                .into_iter()
+                .chain(conflict);
+            assert_eq!(
+                Arguments::try_parse_from(args).unwrap_err().kind(),
+                clap::error::ErrorKind::ArgumentConflict
+            );
+        }
+    }
+
+    #[cfg(feature = "remote-simulator")]
+    #[test]
+    fn remote_match_rejects_live_environment_overrides() {
+        const CHILD: &str = "TWIX_TEST_REMOTE_TRANSPORT";
+        if std::env::var_os(CHILD).is_some() {
+            let args =
+                Arguments::try_parse_from(["twix", "--connect-simulator", "lab:7600"]).unwrap();
+            assert!(
+                args.transport_scope()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("ROS_Z_ROUTER")
+            );
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "argument_tests::remote_match_rejects_live_environment_overrides",
+            ])
+            .env(CHILD, "1")
+            .env_remove("ZENOH_CONFIG")
+            .env_remove("ROS_Z_NAMESPACE")
+            .env("ROS_Z_ROUTER", "tcp/127.0.0.1:7447")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[cfg(feature = "remote-simulator")]
+    #[test]
+    fn remote_match_starts_isolated_and_validates_the_operator_target() {
+        for args in [
+            vec!["twix", "--connect-simulator", "lab:7600"],
+            vec!["twix", "--connect-simulator=[::1]:7600", "/hulks/3"],
+            vec![
+                "twix",
+                "/opponents/2",
+                "--connect-simulator",
+                "127.0.0.1:7600",
+            ],
+        ] {
+            let arguments = Arguments::try_parse_from(args).unwrap();
+            assert_eq!(
+                arguments.transport_scope().unwrap().as_deref(),
+                Some(remote::IDLE_SCOPE)
+            );
+            let config = serde_json::to_value(arguments.zenoh_config().unwrap()).unwrap();
+            assert_eq!(config["scouting"]["multicast"]["enabled"], false);
+        }
+        for (address, namespace) in [
+            ("lab:7600", "/42"),
+            ("lab:0", "/hulks/1"),
+            ("lab", "/hulks/1"),
+        ] {
+            let args =
+                Arguments::try_parse_from(["twix", "--connect-simulator", address, namespace])
+                    .unwrap();
+            assert!(args.transport_scope().is_err());
+        }
+    }
+
+    #[cfg(not(feature = "remote-simulator"))]
+    #[test]
+    fn remote_option_explains_how_to_install_support() {
+        let args = Arguments::try_parse_from(["twix", "--connect-simulator", "lab:7600"]).unwrap();
+        assert!(
+            args.transport_scope()
+                .unwrap_err()
+                .to_string()
+                .contains("--features remote-simulator")
+        );
+    }
 
     #[test]
     fn live_and_custom_transport_selection_are_preserved() {

@@ -95,17 +95,20 @@ impl MjcfObject {
         self
     }
 
+    #[cfg(feature = "local")]
     pub fn reapply_pose_on_change(mut self) -> Self {
         self.reapply_pose_on_change = true;
         self
     }
 }
 
+#[cfg(any(feature = "local", test))]
 #[derive(Component, Debug)]
 pub struct MujocoBody {
     name: String,
 }
 
+#[cfg(any(feature = "local", test))]
 impl MujocoBody {
     pub fn new(object: Entity, name: &str) -> Self {
         Self {
@@ -137,6 +140,14 @@ pub struct MujocoWorld {
     pub remaining_steps: Option<u64>,
     pub robots: Vec<Entity>,
     pub balls: Vec<Entity>,
+    // Neither entity bits nor MuJoCo indices are stable identifiers for a
+    // network client. Keep these across replacement of the same object's spec.
+    next_ball_id: u64,
+    ball_ids: HashMap<Entity, u64>,
+    #[cfg(feature = "distributed")]
+    evaluated_time: f64,
+    #[cfg(feature = "distributed")]
+    prepared: bool,
     spec: SyncCell<MjSpec>,
     data: Option<MjData<Box<MjModel>>>,
     objects: HashMap<Entity, ObjectBinding>,
@@ -156,6 +167,12 @@ impl Default for MujocoWorld {
             remaining_steps: None,
             robots: Vec::new(),
             balls: Vec::new(),
+            next_ball_id: 1,
+            ball_ids: HashMap::new(),
+            #[cfg(feature = "distributed")]
+            evaluated_time: 0.0,
+            #[cfg(feature = "distributed")]
+            prepared: false,
             spec: SyncCell::new(spec),
             data: Some(MjData::new(Box::new(model))),
             objects: HashMap::new(),
@@ -167,17 +184,99 @@ impl Default for MujocoWorld {
     }
 }
 
+/// Minimal state needed to render the last completed boundary if an
+/// acknowledgement fails. The failed solver is never used to resume play.
+#[cfg(feature = "distributed")]
+#[derive(Default)]
+pub(crate) struct LastBoundary {
+    time: f64,
+    qpos: Vec<f64>,
+    qvel: Vec<f64>,
+}
+
+#[cfg(feature = "distributed")]
+impl LastBoundary {
+    pub fn capture(&mut self, world: &MujocoWorld) {
+        let data = world.data();
+        self.time = data.time();
+        self.qpos.clear();
+        self.qpos.extend_from_slice(data.qpos());
+        self.qvel.clear();
+        self.qvel.extend_from_slice(data.qvel());
+    }
+
+    pub fn restore_view(&self, world: &mut MujocoWorld) {
+        let data = world.data_mut();
+        data.set_time(self.time);
+        data.qpos_mut().copy_from_slice(&self.qpos);
+        data.qvel_mut().copy_from_slice(&self.qvel);
+        world.forward();
+    }
+}
+
 impl MujocoWorld {
     pub fn data(&self) -> &MjData<Box<MjModel>> {
         self.data.as_ref().expect("MuJoCo model should be compiled")
     }
 
     pub fn data_mut(&mut self) -> &mut MjData<Box<MjModel>> {
+        #[cfg(feature = "distributed")]
+        {
+            self.prepared = false;
+        }
         self.data.as_mut().expect("MuJoCo model should be compiled")
     }
 
+    /// Called at a completed boundary by the local UI and both headless
+    /// adapters. An explicit pause cancels any remaining advance budget.
+    pub(crate) fn pause(&mut self) -> bool {
+        let running = self.mode == SimulationMode::Running;
+        self.mode = SimulationMode::Paused;
+        self.remaining_steps = None;
+        running
+    }
+
+    pub(crate) fn play(&mut self, steps: Option<u64>) -> Result<(), String> {
+        if let Some(steps) = steps {
+            if self.mode != SimulationMode::Paused {
+                return Err("Advance requires paused simulation".into());
+            }
+            if steps == 0 {
+                return Err("Advance requires positive steps".into());
+            }
+        } else if self.remaining_steps.is_some_and(|n| n > 0) {
+            return Err("Advance in progress".into());
+        }
+        self.remaining_steps = steps;
+        self.mode = SimulationMode::Running;
+        Ok(())
+    }
+
     pub(crate) fn forward(&mut self) {
+        #[cfg(feature = "distributed")]
+        {
+            self.prepared = false;
+            self.evaluated_time = self.data().time();
+        }
         self.data.as_mut().unwrap().forward();
+    }
+
+    /// xpos and xquat are still at the last evaluated state after integration.
+    /// The logical clock is already at the *next* tick at that point.
+    #[cfg(feature = "distributed")]
+    pub(crate) fn sampled_tick(&self) -> u64 {
+        (self.evaluated_time / self.data().model_opt().timestep).round() as u64
+    }
+
+    /// Only position and velocity calculations are independent of the next
+    /// actuator command. Execute them once, while the tick replies are in flight.
+    #[cfg(feature = "distributed")]
+    pub(crate) fn prepare_kinematics(&mut self) {
+        debug_assert!(!self.prepared);
+        let data = self.data.as_mut().unwrap();
+        data.step1();
+        self.evaluated_time = data.time();
+        self.prepared = true;
     }
 
     /// Evaluate dynamics and sensors at the current physics time. Capture all
@@ -186,7 +285,15 @@ impl MujocoWorld {
         &mut self,
         control: impl FnOnce(&mut MjData<Box<MjModel>>) -> Result<(), String>,
     ) -> Result<(), String> {
+        #[cfg(feature = "distributed")]
+        {
+            if !self.prepared {
+                self.prepare_kinematics();
+            }
+            self.prepared = false;
+        }
         let data = self.data.as_mut().unwrap();
+        #[cfg(not(feature = "distributed"))]
         data.step1();
         control(data)?;
         // MuJoCo also clears acceleration-sensor caches in this entry point.
@@ -231,7 +338,13 @@ impl MujocoWorld {
             self.robots.push(entity);
         }
         if object.root_body == "ball" {
+            self.ball_ids.entry(entity).or_insert_with(|| {
+                let id = self.next_ball_id;
+                self.next_ball_id += 1;
+                id
+            });
             self.balls.push(entity);
+            self.balls.sort_by_key(|ball| self.ball_ids[ball]);
         }
         self.objects.insert(
             entity,
@@ -300,6 +413,13 @@ impl MujocoWorld {
     }
 
     fn remove_object(&mut self, entity: Entity) -> Result<bool, String> {
+        let removed = self.detach_object(entity)?;
+        self.ball_ids.remove(&entity);
+        self.object_epochs.remove(&entity);
+        Ok(removed)
+    }
+
+    fn detach_object(&mut self, entity: Entity) -> Result<bool, String> {
         let Some(binding) = self.objects.get(&entity) else {
             return Ok(false);
         };
@@ -310,10 +430,21 @@ impl MujocoWorld {
             .element_mut_pointer();
         unsafe { spec.delete_element(element) }.map_err(|error| error.to_string())?;
         self.objects.remove(&entity);
-        self.object_epochs.remove(&entity);
         self.balls.retain(|ball| *ball != entity);
         self.robots.retain(|robot| *robot != entity);
         Ok(true)
+    }
+
+    pub(crate) fn ball_id(&self, entity: Entity) -> u64 {
+        self.ball_ids[&entity]
+    }
+
+    #[cfg(feature = "distributed")]
+    pub(crate) fn ball_entity(&self, id: u64) -> Option<Entity> {
+        self.balls
+            .iter()
+            .copied()
+            .find(|&entity| self.ball_id(entity) == id)
     }
 
     pub fn object_epoch(&self, entity: Entity) -> u64 {
@@ -339,6 +470,10 @@ impl MujocoWorld {
             .joint(joint)
             .ok_or_else(|| "Missing free joint".to_owned())?;
         info.view_mut(data).qvel[..3].copy_from_slice(&velocity);
+        #[cfg(feature = "distributed")]
+        {
+            self.prepared = false;
+        }
         Ok(())
     }
     pub(crate) fn set_object_pose_with_velocity(
@@ -347,23 +482,41 @@ impl MujocoWorld {
         transform: Transform,
         clear_velocity: bool,
     ) -> Result<(), String> {
-        *self.object_epochs.entry(entity).or_default() += 1;
-        if self.robots.contains(&entity) {
-            self.motion_epoch += 1;
-        }
         let binding = self
             .objects
             .get(&entity)
             .ok_or_else(|| format!("unknown physics object {entity:?}"))?;
-        let target = binding.pose_target.clone();
         let data = self.data.as_mut().expect("MuJoCo model should be compiled");
+        Self::set_pose(data, &binding.pose_target, transform, clear_velocity)?;
+        self.mark_placement(entity);
+        Ok(())
+    }
+
+    fn mark_placement(&mut self, entity: Entity) {
+        *self.object_epochs.entry(entity).or_default() += 1;
+        if self.robots.contains(&entity) {
+            self.motion_epoch += 1;
+        }
+        #[cfg(feature = "distributed")]
+        {
+            self.prepared = false;
+            self.evaluated_time = self.data().time();
+        }
+    }
+
+    fn set_pose(
+        data: &mut MjData<Box<MjModel>>,
+        target: &PoseTarget,
+        transform: Transform,
+        clear_velocity: bool,
+    ) -> Result<(), String> {
         let (position, rotation) = to_mujoco(transform);
 
         match target {
-            PoseTarget::Fixed => return Err(format!("physics object {entity:?} is fixed")),
+            PoseTarget::Fixed => return Err("Physics object is fixed".into()),
             PoseTarget::FreeJoint(joint) => {
                 let info = data
-                    .joint(&joint)
+                    .joint(joint)
                     .ok_or_else(|| format!("MuJoCo joint {joint:?} does not exist"))?;
                 let mut view = info.view_mut(data);
 
@@ -387,7 +540,7 @@ impl MujocoWorld {
             PoseTarget::MocapBody(body) => {
                 let body_id = data
                     .model()
-                    .name_to_id(MjtObj::mjOBJ_BODY, &body)
+                    .name_to_id(MjtObj::mjOBJ_BODY, body)
                     .ok_or_else(|| format!("MuJoCo body {body:?} does not exist"))?;
                 let mocap_id = usize::try_from(data.model().body_mocapid()[body_id])
                     .map_err(|_| format!("MuJoCo body {body:?} is not a mocap body"))?;
@@ -409,22 +562,58 @@ impl MujocoWorld {
         self.objects.contains_key(&entity)
     }
 
-    pub fn ground_object(
-        &mut self,
-        entity: Entity,
-        mut transform: Transform,
-    ) -> Result<(), String> {
-        self.set_object_pose(entity, transform)?;
-        let minimum_z = self
-            .minimum_object_z(entity)
-            .ok_or_else(|| format!("physics object {entity:?} has no geometry"))?;
-        transform.translation.y -= minimum_z as f32;
-        self.set_object_pose(entity, transform)
+    pub fn ground_object(&mut self, entity: Entity, transform: Transform) -> Result<(), String> {
+        let binding = self.objects.get(&entity).ok_or("Unknown physics object")?;
+        let data = self.data.as_mut().expect("MuJoCo model should be compiled");
+        Self::ground(data, binding, transform)?;
+        self.mark_placement(entity);
+        Ok(())
     }
 
+    fn ground(
+        data: &mut MjData<Box<MjModel>>,
+        binding: &ObjectBinding,
+        mut transform: Transform,
+    ) -> Result<Transform, String> {
+        Self::set_pose(data, &binding.pose_target, transform, true)?;
+        let minimum_z = Self::minimum_z(data, binding).ok_or("Physics object has no geometry")?;
+        transform.translation.y -= minimum_z as f32;
+        Self::set_pose(data, &binding.pose_target, transform, true)?;
+        Ok(transform)
+    }
+
+    /// Test the staged posture on a copy. Nothing on the running timeline,
+    /// including solver history and camera epochs, changes during a preview.
+    #[cfg(feature = "distributed")]
+    pub(crate) fn ground_preview(
+        &self,
+        data: &mut MjData<Box<MjModel>>,
+        entity: Entity,
+        transform: Transform,
+    ) -> Result<Transform, String> {
+        let binding = self.objects.get(&entity).ok_or("Unknown physics object")?;
+        Self::ground(data, binding, transform)
+    }
+
+    /// The caller stages, validates and commits under one world lock.
+    #[cfg(feature = "distributed")]
+    pub(crate) fn commit_preview(
+        &mut self,
+        data: &MjData<Box<MjModel>>,
+        entity: Entity,
+    ) -> Result<(), String> {
+        data.copy_to(self.data_mut())
+            .map_err(|error| error.to_string())?;
+        self.mark_placement(entity);
+        Ok(())
+    }
+
+    #[cfg(test)]
     fn minimum_object_z(&self, entity: Entity) -> Option<f64> {
-        let binding = self.objects.get(&entity)?;
-        let data = self.data.as_ref()?;
+        Self::minimum_z(self.data.as_ref()?, self.objects.get(&entity)?)
+    }
+
+    fn minimum_z(data: &MjData<Box<MjModel>>, binding: &ObjectBinding) -> Option<f64> {
         let model = data.model();
         let root = model.name_to_id(MjtObj::mjOBJ_BODY, &binding.root_body)?;
         let parents = model.body_parentid();
@@ -478,10 +667,7 @@ impl MujocoWorld {
             panic!("MuJoCo model compilation failed: {message}");
         }
 
-        self.data
-            .as_mut()
-            .expect("MuJoCo data should exist")
-            .forward();
+        self.forward();
     }
 }
 
@@ -490,6 +676,7 @@ pub struct MujocoWorldPlugin;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, SystemSet)]
 pub struct MujocoModelUpdateSet;
 
+#[cfg(feature = "local")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, SystemSet)]
 pub struct MujocoPoseUpdateSet;
 
@@ -497,8 +684,9 @@ impl Plugin for MujocoWorldPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SharedPhysics>()
             .configure_sets(PreUpdate, MujocoModelUpdateSet)
-            .add_systems(PreUpdate, update_objects.in_set(MujocoModelUpdateSet))
-            .add_systems(Update, sync_bodies.in_set(MujocoPoseUpdateSet));
+            .add_systems(PreUpdate, update_objects.in_set(MujocoModelUpdateSet));
+        #[cfg(feature = "local")]
+        app.add_systems(Update, sync_bodies.in_set(MujocoPoseUpdateSet));
     }
 }
 
@@ -529,9 +717,23 @@ fn update_objects(
             modified |= world.remove_object(entity)?;
         }
         let mut poses_to_apply = Vec::new();
+        let mut preserved_joints = Vec::new();
         for (entity, object, transform, added) in changed {
             if !added {
-                world.remove_object(entity)?;
+                // mj_recompile preserves the state of surviving joints, but
+                // detaching a spec destroys its joint identity. Retain the
+                // full pose, spin and linear velocity on ball tuning changes.
+                if !object.reapply_pose_on_change
+                    && let PoseTarget::FreeJoint(name) = &object.pose_target
+                {
+                    let name = qualified_name(entity, name);
+                    let data = world.data();
+                    if let Some(joint) = data.joint(&name) {
+                        let view = joint.view(data);
+                        preserved_joints.push((name, view.qpos.to_vec(), view.qvel.to_vec()));
+                    }
+                }
+                world.detach_object(entity)?;
             }
             world.add_object(entity, &object)?;
             if !matches!(object.pose_target, PoseTarget::Fixed)
@@ -545,6 +747,18 @@ fn update_objects(
             return Ok(());
         }
         world.recompile();
+        if !preserved_joints.is_empty() {
+            let data = world.data_mut();
+            for (name, position, velocity) in preserved_joints {
+                let info = data
+                    .joint(&name)
+                    .ok_or_else(|| format!("Lost free joint {name} during recompile"))?;
+                let mut view = info.view_mut(data);
+                view.qpos.copy_from_slice(&position);
+                view.qvel.copy_from_slice(&velocity);
+            }
+            world.forward();
+        }
         world.generation += 1;
         for (entity, transform, grounded) in poses_to_apply {
             if grounded {
@@ -557,6 +771,7 @@ fn update_objects(
     });
 }
 
+#[cfg(feature = "local")]
 fn sync_bodies(
     physics: Res<SharedPhysics>,
     mut bodies: Query<(&MujocoBody, &mut Transform, Option<&mut Visibility>)>,
@@ -682,7 +897,7 @@ mod tests {
         parameters::BallParameters,
         scene::{
             ball::ball_spec,
-            goal::{GoalDimensions, goal_spec},
+            goal::{GOAL_HEIGHT, dimensions, goal_spec},
         },
     };
     use types::field_dimensions::FieldDimensions;
@@ -703,7 +918,7 @@ mod tests {
     }
 
     fn goal_object() -> MjcfObject {
-        let dimensions = GoalDimensions::from(&FieldDimensions::SPL_2025);
+        let dimensions = dimensions(&FieldDimensions::SPL_2025, GOAL_HEIGHT as f32);
         MjcfObject::from_factory(move || goal_spec(dimensions), "goal").with_mocap_body("goal")
     }
 
@@ -882,6 +1097,13 @@ mod tests {
                         );
                     }
                 }
+                // Exercise both ways of reaching the next control callback.
+                // Overlap must not run position/velocity dynamics twice or
+                // change the next command's effect.
+                #[cfg(feature = "distributed")]
+                if tick % 3 != 0 {
+                    world.prepare_kinematics();
+                }
             }
         }
     }
@@ -949,6 +1171,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "local")]
     #[test]
     fn panel_pose_update_does_not_wait_for_busy_physics() {
         let mut app = App::new();

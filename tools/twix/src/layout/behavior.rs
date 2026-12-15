@@ -45,6 +45,14 @@ impl Behavior<SelectablePanel> for LayoutBehavior<'_> {
                 ui.expand_to_include_rect(ui.max_rect());
                 let clicked_in_pane = ui.response().container_contains_pointer()
                     && ui.input(|input| input.pointer.any_click());
+                #[cfg(feature = "remote-simulator")]
+                if kind != PanelKind::SimulatorPanel
+                    && let Some(error) = crate::remote::Session::get(ui.ctx())
+                        .and_then(|session| session.inspection_error(self.backend, kind))
+                {
+                    ui.weak(error);
+                    return clicked_in_pane;
+                }
                 if ui.response().has_focus()
                     && kind != PanelKind::TimelinePanel
                     && !self.preset_ui.dialog_open()

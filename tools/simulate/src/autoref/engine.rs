@@ -60,6 +60,7 @@ pub(crate) struct Event {
     pub origin: Origin,
     pub accepted: bool,
     pub text: String,
+    #[cfg(feature = "local")]
     pub logged: std::time::Instant,
 }
 // Observe actions through the core's logger, including actions applied inside Autoreferee.
@@ -99,6 +100,8 @@ pub(crate) struct Engine {
     stuck: super::stuck::Stuck,
     journal: Journal,
     snapshot: Snapshot,
+    #[cfg(feature = "distributed")]
+    placement_offsets: BTreeMap<RobotId, [f32; 3]>,
     pending: Vec<Effect>,
     handlers: BTreeMap<RobotId, Handler>,
     placement: Option<([f64; 2], f64)>,
@@ -135,6 +138,8 @@ impl Engine {
             events: VecDeque::new(),
             returns: BTreeMap::new(),
             snapshot: Snapshot::default(),
+            #[cfg(feature = "distributed")]
+            placement_offsets: BTreeMap::new(),
             pending: Vec::new(),
             handlers: BTreeMap::new(),
             placement: None,
@@ -215,6 +220,7 @@ impl Engine {
             origin,
             accepted,
             text,
+            #[cfg(feature = "local")]
             logged: std::time::Instant::now(),
         });
         while self.events.len() > 128 {
@@ -329,6 +335,68 @@ impl Engine {
         self.observe_features(self.features(automatic), world);
     }
     fn observe_features(&mut self, features: Features, world: &World) {
+        #[cfg(feature = "distributed")]
+        let features = self.compensate_placements(features, world);
+        self.judge(features, world);
+    }
+
+    #[cfg(feature = "distributed")]
+    pub(super) fn placed(&mut self, id: RobotId, pose: simulator_protocol::scene::Pose) {
+        self.stuck.placed(id);
+        self.returns.remove(&(id.team.wire_number(), id.number));
+        self.snapshot.contacts.remove(&id);
+        let Some(robot) = self.snapshot.robots.iter_mut().find(|r| r.id == id) else {
+            return;
+        };
+        let [_, _, z, w] = pose.orientation_xyzw;
+        let yaw = 2.0 * z.atan2(w);
+        let game = self.core.get_game(false);
+        if game.state == State::Set || game.stopped {
+            let offset = self.placement_offsets.entry(id).or_default();
+            // The upstream field is rotated by pi. Apply only the change in
+            // position/heading caused by the handover, including repeated swaps.
+            offset[0] += pose.position_m[0] - robot.position[0] as f32;
+            offset[1] += pose.position_m[1] - robot.position[1] as f32;
+            offset[2] += robot.yaw as f32 - yaw;
+        }
+        robot.position = pose.position_m.map(f64::from);
+        robot.yaw = f64::from(yaw);
+        robot.speed = 0.0;
+        robot.fallen = false;
+    }
+
+    /// The upstream referee keeps a private reference for the entire Set or
+    /// Stop. Its only reset would also erase peers' movement and restart state.
+    /// For this interval alone, present a continuous trajectory to the motion
+    /// rules. All positioning, ball and penalty rules still see the real field.
+    #[cfg(feature = "distributed")]
+    fn compensate_placements(&mut self, features: Features, world: &World) -> Features {
+        if self.placement_offsets.is_empty() {
+            return features;
+        }
+        let game = self.core.get_game(false);
+        if game.state != State::Set && !game.stopped {
+            self.placement_offsets.clear();
+            return features;
+        }
+        let motion =
+            features & (Features::PENALIZE_MOTION_IN_SET | Features::PENALIZE_MOTION_IN_STOP);
+        if motion.is_empty() {
+            return features;
+        }
+        let mut continuous = world.clone();
+        for (&id, &[x, y, angle]) in &self.placement_offsets {
+            if let Some(pose) = &mut continuous.players[side(id.team)][usize::from(id.number - 1)] {
+                pose.x += x;
+                pose.y += y;
+                pose.theta += angle;
+            }
+        }
+        self.judge(motion, &continuous);
+        features - motion
+    }
+
+    fn judge(&mut self, features: Features, world: &World) {
         // The upstream stuck timer counts ball age even without a nearby player.
         // Keep player-specific timing in the simulator while retaining its other judgments.
         self.referee.set_features(features - Features::GAME_STUCK);
@@ -385,7 +453,7 @@ impl Engine {
     fn penalty(&self, id: RobotId) -> Penalty {
         self.core.get_game(false).teams[side(id.team)][PlayerNumber::new(id.number)].penalty
     }
-    fn away(&self, team: TeamId) -> bool {
+    pub(super) fn away(&self, team: TeamId) -> bool {
         (team == TeamId::Opponents)
             == (self.core.get_game(false).sides == SideMapping::HomeDefendsLeftGoal)
     }
@@ -411,6 +479,8 @@ impl Engine {
                         .apply(VAction::FinishSetPlay(FinishSetPlay), ActionSource::Network);
                 }
                 self.referee = Autoreferee::new(Self::config(&self.field));
+                #[cfg(feature = "distributed")]
+                self.placement_offsets.clear();
                 self.stuck = super::stuck::Stuck::default();
                 self.manual_ball_outside = true;
             }

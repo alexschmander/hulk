@@ -3,150 +3,11 @@ use std::{collections::HashMap, path::Path};
 use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology, prelude::*};
 
 use super::object::ObjectPart;
-use crate::bevy_mujoco::{MjcfObject, MujocoBody};
+use crate::bevy_mujoco::MujocoBody;
+use simulator_protocol::scene::{LINKS, RobotMaterial};
 
 #[derive(Component)]
 pub(crate) struct RobotHead;
-
-const ROBOT_MJCF: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/k1_robot.xml");
-const MESH_DIRECTORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/meshes");
-
-#[derive(Clone, Copy)]
-enum RobotMaterial {
-    Silver,
-    Black,
-    Metal,
-    Logo,
-}
-
-struct Link {
-    body: &'static str,
-    mesh: &'static str,
-    material: RobotMaterial,
-}
-
-const LINKS: &[Link] = &[
-    Link {
-        body: "Trunk",
-        mesh: "Trunk.STL",
-        material: RobotMaterial::Silver,
-    },
-    Link {
-        body: "Trunk",
-        mesh: "K1logo.STL",
-        material: RobotMaterial::Logo,
-    },
-    Link {
-        body: "Head_1",
-        mesh: "Head_1.STL",
-        material: RobotMaterial::Black,
-    },
-    Link {
-        body: "Head_2",
-        mesh: "Head_2.STL",
-        material: RobotMaterial::Black,
-    },
-    Link {
-        body: "Left_Arm_1",
-        mesh: "Left_Arm_1.STL",
-        material: RobotMaterial::Metal,
-    },
-    Link {
-        body: "Left_Arm_2",
-        mesh: "Left_Arm_2.STL",
-        material: RobotMaterial::Metal,
-    },
-    Link {
-        body: "Left_Arm_3",
-        mesh: "Left_Arm_3.STL",
-        material: RobotMaterial::Metal,
-    },
-    Link {
-        body: "left_hand_link",
-        mesh: "Left_Arm_4.STL",
-        material: RobotMaterial::Metal,
-    },
-    Link {
-        body: "Right_Arm_1",
-        mesh: "Right_Arm_1.STL",
-        material: RobotMaterial::Metal,
-    },
-    Link {
-        body: "Right_Arm_2",
-        mesh: "Right_Arm_2.STL",
-        material: RobotMaterial::Metal,
-    },
-    Link {
-        body: "Right_Arm_3",
-        mesh: "Right_Arm_3.STL",
-        material: RobotMaterial::Metal,
-    },
-    Link {
-        body: "right_hand_link",
-        mesh: "Right_Arm_4.STL",
-        material: RobotMaterial::Metal,
-    },
-    Link {
-        body: "Left_Hip_Pitch",
-        mesh: "Left_Hip_Pitch.STL",
-        material: RobotMaterial::Metal,
-    },
-    Link {
-        body: "Left_Hip_Roll",
-        mesh: "Left_Hip_Roll.STL",
-        material: RobotMaterial::Metal,
-    },
-    Link {
-        body: "Left_Hip_Yaw",
-        mesh: "Left_Hip_Yaw.STL",
-        material: RobotMaterial::Metal,
-    },
-    Link {
-        body: "Left_Shank",
-        mesh: "Left_Shank.STL",
-        material: RobotMaterial::Black,
-    },
-    Link {
-        body: "Left_Ankle_Cross",
-        mesh: "Left_Ankle_Cross.STL",
-        material: RobotMaterial::Black,
-    },
-    Link {
-        body: "left_foot_link",
-        mesh: "Left_Foot.STL",
-        material: RobotMaterial::Silver,
-    },
-    Link {
-        body: "Right_Hip_Pitch",
-        mesh: "Right_Hip_Pitch.STL",
-        material: RobotMaterial::Metal,
-    },
-    Link {
-        body: "Right_Hip_Roll",
-        mesh: "Right_Hip_Roll.STL",
-        material: RobotMaterial::Metal,
-    },
-    Link {
-        body: "Right_Hip_Yaw",
-        mesh: "Right_Hip_Yaw.STL",
-        material: RobotMaterial::Metal,
-    },
-    Link {
-        body: "Right_Shank",
-        mesh: "Right_Shank.STL",
-        material: RobotMaterial::Black,
-    },
-    Link {
-        body: "Right_Ankle_Cross",
-        mesh: "Right_Ankle_Cross.STL",
-        material: RobotMaterial::Black,
-    },
-    Link {
-        body: "right_foot_link",
-        mesh: "Right_Foot.STL",
-        material: RobotMaterial::Silver,
-    },
-];
 
 #[derive(Resource)]
 pub struct RobotAssets {
@@ -162,7 +23,9 @@ impl FromWorld for RobotAssets {
         let meshes = LINKS
             .iter()
             .map(|link| {
-                let path = Path::new(MESH_DIRECTORY).join(link.mesh);
+                let path = crate::assets::simulator_root()
+                    .join("assets/meshes")
+                    .join(link.mesh);
                 let mesh = load_binary_stl(&path)
                     .unwrap_or_else(|error| panic!("failed to load {}: {error}", path.display()));
                 (link.mesh, world.resource_mut::<Assets<Mesh>>().add(mesh))
@@ -215,14 +78,7 @@ impl RobotAssets {
 }
 
 pub fn spawn(commands: &mut Commands, assets: &RobotAssets, transform: Transform) -> Entity {
-    let owner = commands
-        .spawn((
-            MjcfObject::from_shared_file(ROBOT_MJCF, "Trunk")
-                .with_free_joint("world_joint")
-                .grounded(),
-            transform,
-        ))
-        .id();
+    let owner = commands.spawn((super::robot_body(), transform)).id();
 
     for link in LINKS {
         let mut part = commands.spawn((

@@ -1,28 +1,49 @@
 //! Synthetic camera observations, generated from physical scene geometry.
+use crate::robot_io::Observation;
+#[cfg(feature = "physics")]
+use crate::{bevy_mujoco::MujocoWorld, robot_io::Data};
+#[cfg(feature = "robot")]
 use crate::{
-    bevy_mujoco::MujocoWorld,
     profiles::Profile,
     reference::{AnnouncedReference, Reference},
-    robot_io::{Data, Observation},
 };
+#[cfg(feature = "robot")]
 use color_eyre::Result;
+#[cfg(feature = "physics")]
 use coordinate_systems::Pixel;
+#[cfg(feature = "physics")]
 use geometry::rectangle::Rectangle;
+#[cfg(feature = "physics")]
 use linear_algebra::{Point2, point};
-use nalgebra::{Isometry3, Point3};
-use ros_z::{prelude::*, time::Time};
+#[cfg(feature = "robot")]
+use nalgebra::Isometry3;
+#[cfg(feature = "physics")]
+use nalgebra::Point3;
+#[cfg(feature = "robot")]
+use rand::{Rng, SeedableRng, rngs::StdRng};
+#[cfg(feature = "robot")]
+use rand_distr::{Distribution, StandardNormal};
+#[cfg(feature = "robot")]
+use ros_z::prelude::*;
+#[cfg(feature = "robot")]
+use ros_z::time::Time;
+#[cfg(feature = "robot")]
 use ros2::{sensor_msgs::camera_info::CameraInfo, std_msgs::header::Header};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "physics")]
 use types::{
     bounding_box::BoundingBox,
-    field_dimensions::{FieldDimensions, Half, Side},
+    field_dimensions::{Half, Side},
+};
+use types::{
+    field_dimensions::FieldDimensions,
     object_detection::{Object, RobocupObjectLabel as Label},
+};
+#[cfg(feature = "robot")]
+use types::{
     time_wrapper::TimeWrapper,
     visual_odometry::{VisualOdometer, VisualOdometryDelta},
 };
-
-use rand::{Rng, SeedableRng, rngs::StdRng};
-use rand_distr::{Distribution, StandardNormal};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, ros_z::Message)]
 #[serde(default, deny_unknown_fields)]
@@ -44,10 +65,12 @@ impl ObservationParameters {
         Ok(())
     }
 }
+#[cfg(feature = "robot")]
 struct ObservationNoise {
     seed: u64,
     rng: StdRng,
 }
+#[cfg(feature = "robot")]
 impl Default for ObservationNoise {
     fn default() -> Self {
         Self {
@@ -56,6 +79,7 @@ impl Default for ObservationNoise {
         }
     }
 }
+#[cfg(feature = "robot")]
 impl ObservationNoise {
     fn apply(
         &mut self,
@@ -94,6 +118,7 @@ pub(crate) struct Ball {
     pub velocity: [f64; 3],
 }
 
+#[cfg(feature = "physics")]
 pub(crate) fn balls(world: &MujocoWorld) -> Vec<Ball> {
     let data = world.data();
     world
@@ -105,7 +130,7 @@ pub(crate) fn balls(world: &MujocoWorld) -> Vec<Ball> {
             let p = body.view(data).xpos;
             let v = joint.view(data).qvel;
             Some(Ball {
-                id: entity.to_bits(),
+                id: world.ball_id(*entity),
                 position: [p[0], p[1], p[2]],
                 velocity: [v[0], v[1], v[2]],
             })
@@ -115,17 +140,21 @@ pub(crate) fn balls(world: &MujocoWorld) -> Vec<Ball> {
 
 #[derive(Clone)]
 pub(crate) struct Frame {
+    #[cfg(feature = "robot")]
     pub time: Time,
     pub sequence: u64,
+    #[cfg(feature = "robot")]
     pub epoch: u64,
+    #[cfg(feature = "robot")]
     pub sample: Observation,
     pub balls: Vec<Ball>,
     pub robots: Vec<[f32; 3]>,
     pub detections: Option<Vec<Object<Label>>>,
+    #[cfg(feature = "robot")]
     pub field: FieldDimensions,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "local"))]
 pub(crate) fn detect(
     data: &mut Data,
     sample: &Observation,
@@ -142,6 +171,7 @@ pub(crate) fn detect(
     )
 }
 
+#[cfg(feature = "physics")]
 pub(crate) fn detect_scene(
     data: &Data,
     sample: &Observation,
@@ -285,6 +315,7 @@ pub(crate) fn detect_scene(
     output
 }
 
+#[cfg(feature = "physics")]
 fn landmarks(field: &FieldDimensions) -> Vec<(Label, Point2<coordinate_systems::Field>)> {
     let mut points = vec![(Label::XSpot, field.center())];
     for side in [Side::Left, Side::Right] {
@@ -315,6 +346,7 @@ fn landmarks(field: &FieldDimensions) -> Vec<(Label, Point2<coordinate_systems::
     points
 }
 
+#[cfg(feature = "robot")]
 pub(crate) fn camera_info(sample: &Observation, time: Time) -> CameraInfo {
     let intrinsics = sample.camera_matrix.intrinsics;
     let (fx, fy, cx, cy) = (
@@ -339,11 +371,13 @@ pub(crate) fn camera_info(sample: &Observation, time: Time) -> CameraInfo {
     }
 }
 
+#[cfg(feature = "robot")]
 #[derive(Default)]
 struct CameraMotion {
     previous: Option<(u64, Time, Isometry3<f32>)>,
     origin: Isometry3<f32>,
 }
+#[cfg(feature = "robot")]
 impl CameraMotion {
     fn observe(
         &mut self,
@@ -374,6 +408,7 @@ impl CameraMotion {
     }
 }
 
+#[cfg(feature = "robot")]
 #[derive(Clone, Debug, Serialize, Deserialize, ros_z::Message)]
 pub(crate) struct FrameTiming {
     pub captured: Time,
@@ -381,6 +416,7 @@ pub(crate) struct FrameTiming {
     pub skipped_frames: u64,
 }
 
+#[cfg(feature = "robot")]
 pub(crate) struct CameraInputs {
     timing: Publisher<FrameTiming>,
     clock: ros_z::time::Clock,
@@ -395,6 +431,7 @@ pub(crate) struct CameraInputs {
     parameters: ros_z::parameter::NodeParameters<crate::parameters::SimulatorParameters>,
     noise: ObservationNoise,
 }
+#[cfg(feature = "robot")]
 impl CameraInputs {
     pub async fn new(
         node: &Node,
@@ -426,6 +463,11 @@ impl CameraInputs {
             noise: ObservationNoise::default(),
         })
     }
+    #[cfg(feature = "distributed")]
+    pub fn skipped_frames(&self) -> u64 {
+        self.skipped_frames
+    }
+
     pub fn detection_demand(&self) -> crate::demand::Demand {
         self.detections.demand()
     }
@@ -460,7 +502,13 @@ impl CameraInputs {
         if let Some(delta) = delta {
             self.delta.publish(&delta, time).await?;
         }
-        self.skipped_frames += frame.sequence.saturating_sub(self.last_sequence + 1);
+        // The first frame of a replacement may arrive late in the match.
+        // Frames captured for its predecessor are outside this instance's lifetime.
+        if self.last_sequence != 0 {
+            self.skipped_frames += frame
+                .sequence
+                .saturating_sub(self.last_sequence.saturating_add(1));
+        }
         self.last_sequence = frame.sequence;
         self.timing
             .publish(
@@ -476,7 +524,7 @@ impl CameraInputs {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "local"))]
 mod tests {
     use super::*;
     use crate::robot_io::{RobotBinding, tests::model};
@@ -883,7 +931,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "local"))]
 mod tracking_output_gate_tests {
     use super::*;
     use coordinate_systems::{Field, Robot};

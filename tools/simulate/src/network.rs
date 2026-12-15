@@ -1,25 +1,52 @@
 //! Raw UDP fan-out for the unchanged production message nodes.
+#[cfg(feature = "local")]
 use crate::TeamId;
+#[cfg(feature = "robot")]
 use color_eyre::Result;
-use std::collections::BTreeMap;
+#[cfg(feature = "local")]
 use std::{
+    collections::BTreeMap,
     net::SocketAddr,
     sync::{Arc, Mutex},
 };
-use tokio::{net::UdpSocket, task::JoinHandle};
+#[cfg(feature = "robot")]
+use tokio::net::UdpSocket;
+use tokio::task::JoinHandle;
 
+#[cfg(feature = "robot")]
 #[derive(Clone, Copy)]
 pub(crate) struct Ports {
     pub state: u16,
     pub returns: u16,
     pub team: u16,
 }
+
+/// Pick a private local channel, then allow the production HSL endpoint to
+/// bind a second receiver. Enabling reuse *after* allocation on Linux avoids
+/// accidentally selecting another worker's reusable port.
+#[cfg(feature = "robot")]
+pub(crate) fn bind_team_channel() -> Result<UdpSocket> {
+    let socket = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )?;
+    #[cfg(target_os = "macos")]
+    socket.set_reuse_port(true)?;
+    socket.bind(&std::net::SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, 0).into())?;
+    socket.set_reuse_address(true)?;
+    socket.set_nonblocking(true)?;
+    Ok(UdpSocket::from_std(socket.into())?)
+}
+
+#[cfg(feature = "local")]
 pub(crate) struct Connection {
     pub ports: Ports,
     clients: Arc<Mutex<Vec<(u16, TeamId)>>>,
     task: JoinHandle<()>,
     runtime: tokio::runtime::Handle,
 }
+#[cfg(feature = "local")]
 impl Drop for Connection {
     fn drop(&mut self) {
         self.clients
@@ -30,6 +57,7 @@ impl Drop for Connection {
         drain(&self.runtime, std::iter::once(&mut self.task));
     }
 }
+#[cfg(feature = "local")]
 pub(crate) struct Network {
     clients: Arc<Mutex<Vec<(u16, TeamId)>>>,
     source: Arc<Mutex<Option<SocketAddr>>>,
@@ -39,6 +67,7 @@ pub(crate) struct Network {
     team_ports: BTreeMap<TeamId, u16>,
     runtime: tokio::runtime::Handle,
 }
+#[cfg(feature = "local")]
 impl Network {
     pub async fn new(port: u16, return_port: u16) -> Result<Self> {
         Self::create(("0.0.0.0", port), return_port, None).await
@@ -62,18 +91,7 @@ impl Network {
         for team in TeamId::ALL {
             // Each side has a private broadcast channel. Production teammate
             // messages carry a player number, but no team identifier.
-            let team_socket = socket2::Socket::new(
-                socket2::Domain::IPV4,
-                socket2::Type::DGRAM,
-                Some(socket2::Protocol::UDP),
-            )?;
-            team_socket.set_reuse_address(true)?;
-            #[cfg(target_os = "macos")]
-            team_socket.set_reuse_port(true)?;
-            team_socket
-                .bind(&std::net::SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, 0).into())?;
-            team_socket.set_nonblocking(true)?;
-            let team_socket = UdpSocket::from_std(team_socket.into())?;
+            let team_socket = bind_team_channel()?;
             team_ports.insert(team, team_socket.local_addr()?.port());
             team_sockets.push((team, team_socket));
         }
@@ -173,6 +191,7 @@ impl Network {
         })
     }
 }
+#[cfg(feature = "local")]
 impl Drop for Network {
     fn drop(&mut self) {
         for task in &self.tasks {
@@ -182,8 +201,8 @@ impl Drop for Network {
     }
 }
 
-// Production runs on Twix's multithreaded runtime; drain aborted tasks before
-// releasing the simulator lease so an immediate restart can bind the sockets.
+// Drain aborted tasks on a multithreaded runtime before releasing the
+// simulator lease so an immediate restart can bind the sockets.
 pub(crate) fn drain<'a>(
     runtime: &tokio::runtime::Handle,
     tasks: impl Iterator<Item = &'a mut JoinHandle<()>>,
@@ -204,7 +223,8 @@ pub(crate) fn drain<'a>(
 
 // Wire offsets from RoboCupGameControlData.hpp, version 20 (158 bytes).
 // Swap identifiers, never team records: their order defines the physical side.
-fn translate_state(packet: &mut [u8]) -> bool {
+#[cfg(feature = "physics")]
+pub(crate) fn translate_state(packet: &mut [u8]) -> bool {
     if packet.len() != 158 || &packet[..4] != b"RGme" || packet[4] != 20 {
         return false;
     }
@@ -221,7 +241,8 @@ fn translate_state(packet: &mut [u8]) -> bool {
     true
 }
 // RoboCupGameControlReturnData, version 4. Coordinates are already team-relative.
-fn translate_return(packet: &mut [u8]) -> bool {
+#[cfg(feature = "physics")]
+pub(crate) fn translate_return(packet: &mut [u8]) -> bool {
     if packet.len() != 32 || &packet[..4] != b"RGrt" || packet[4] != 4 || packet[6] != 24 {
         return false;
     }
@@ -229,7 +250,7 @@ fn translate_return(packet: &mut [u8]) -> bool {
     true
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "local"))]
 mod tests {
     use super::*;
     fn state_packet() -> Vec<u8> {

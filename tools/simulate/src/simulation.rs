@@ -1,7 +1,13 @@
 //! Physics and sensor publication run independently of Twix's repaint rate and active tab.
+#[cfg(feature = "distributed")]
+use crate::distributed::barrier::{Barrier, Progress};
 use crate::{
     bevy_mujoco::{SharedPhysics, SimulationMode},
     robot_io::{GroundContacts, RobotBinding},
+    team::Endpoint,
+};
+#[cfg(feature = "local")]
+use crate::{
     robotics::Robotics,
     scene::{robot, visual::ObjectVisualAssets},
 };
@@ -18,15 +24,19 @@ use std::{
 };
 use types::field_dimensions::FieldDimensions;
 
+#[cfg(feature = "local")]
 #[derive(Component)]
 pub struct ControlledRobot;
 
+#[cfg(feature = "local")]
 pub struct MotionSimulationPlugin;
+#[cfg(feature = "local")]
 impl Plugin for MotionSimulationPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(PreUpdate, (spawn_robot, spawn_match_ball));
     }
 }
+#[cfg(feature = "local")]
 fn spawn_match_ball(
     mut commands: Commands,
     assets: Res<ObjectVisualAssets>,
@@ -45,6 +55,7 @@ fn initial_pose(field: &FieldDimensions) -> Transform {
         .with_rotation(Quat::from_rotation_y(FRAC_PI_2))
 }
 
+#[cfg(feature = "local")]
 fn spawn_robot(
     mut commands: Commands,
     assets: Res<ObjectVisualAssets>,
@@ -60,15 +71,34 @@ fn spawn_robot(
     }
 }
 
-// Reserve control time before the shared timeline so a new robot can initialize
-// without advancing an existing match or rewinding its own timers at handover.
-// Before handover, at most 2 ms of logical time is consumed per 1 ms wall
-// sleep. Cover the whole bounded startup, including delayed mode/SDK replies,
-// so reaching the shared clock cannot freeze timers before Custom is acquired.
-pub(crate) const STARTUP_WARMUP: Duration = crate::buttons::STARTUP_TIMEOUT.saturating_mul(2);
+#[cfg(feature = "local")]
+pub(crate) use crate::worker::STARTUP_WARMUP;
 
-/// Run the real Damping -> Prepare -> Initial control path against a held pose,
-/// then catch up to the shared clock before adding this robot to the scene.
+/// Capture once on the physics host. No private startup clock can advance
+/// the authoritative world, including when a player is being replaced.
+pub(crate) fn held_pose(
+    field: &FieldDimensions,
+) -> color_eyre::Result<crate::robot_io::Observation> {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, crate::bevy_mujoco::MujocoWorldPlugin));
+    let entity = app
+        .world_mut()
+        .spawn((crate::scene::robot_body(), Transform::default()))
+        .id();
+    app.update();
+    let physics = app.world().resource::<SharedPhysics>();
+    let mut world = physics.lock();
+    let binding = RobotBinding::new(world.data(), &format!("object_{}_", entity.to_bits()))?;
+    binding.reset_joints(world.data_mut());
+    world
+        .ground_object(entity, initial_pose(field))
+        .map_err(|error| color_eyre::eyre::eyre!(error))?;
+    let mut sample = binding.observe(world.data());
+    sample.stationary();
+    Ok(sample)
+}
+
+#[cfg(feature = "local")]
 pub(crate) fn bootstrap(
     io: &Robotics,
     clock: &ros_z::time::Clock,
@@ -77,77 +107,8 @@ pub(crate) fn bootstrap(
     thread::scope(|scope| {
         scope
             .spawn(|| {
-                let mut app = App::new();
-                app.add_plugins((MinimalPlugins, crate::bevy_mujoco::MujocoWorldPlugin));
-                let entity = app
-                    .world_mut()
-                    .spawn((
-                        crate::bevy_mujoco::MjcfObject::from_shared_file(
-                            concat!(env!("CARGO_MANIFEST_DIR"), "/assets/k1_robot.xml"),
-                            "Trunk",
-                        )
-                        .with_free_joint("world_joint")
-                        .grounded(),
-                        Transform::default(),
-                    ))
-                    .id();
-                app.update();
-                let physics = app.world().resource::<SharedPhysics>().clone();
-                let observation = {
-                    let mut world = physics.lock();
-                    let binding =
-                        RobotBinding::new(world.data(), &format!("object_{}_", entity.to_bits()))?;
-                    binding.reset_joints(world.data_mut());
-                    world
-                        .ground_object(entity, initial_pose(&io.field_dimensions))
-                        .map_err(|error| color_eyre::eyre::eyre!(error))?;
-                    let mut observation = binding.observe(world.data());
-                    observation.stationary();
-                    observation
-                };
-                let mut startup = crate::buttons::Startup::default();
-                // This observer is only needed during warm-up. A completed
-                // command cycle acknowledges each clock step before catch-up.
-                let commands = io.startup_commands()?;
-                let deadline = Instant::now() + Duration::from_secs(20);
-                loop {
-                    color_eyre::eyre::ensure!(
-                        !cancelled.load(Ordering::Acquire),
-                        "Robot startup cancelled"
-                    );
-                    color_eyre::eyre::ensure!(
-                        Instant::now() < deadline,
-                        "Robot startup timed out: {}",
-                        io.status()
-                    );
-                    if let Some(error) = io.poll() {
-                        return Err(color_eyre::eyre::eyre!(error));
-                    }
-                    io.publish_observation(&observation, io.now())?;
-                    let initialized = io.inference.get_latest().is_some_and(|status| {
-                        matches!(status.state, motion_inference::node::State::Initialized)
-                    });
-                    let complete = initialized
-                        && startup
-                            .advance(io)
-                            .map_err(|error| color_eyre::eyre::eyre!(error))?;
-                    let current = io.now();
-                    let command_current = commands
-                        .latest_stamp()
-                        .is_some_and(|stamp| stamp >= current);
-                    let target = clock.now();
-                    if complete && command_current && current == target {
-                        break;
-                    }
-                    if initialized && current < target && (!complete || command_current) {
-                        // After handover, catch up in policy-sized steps, keeping
-                        // sensor and command ages below their production limits.
-                        let period = Duration::from_millis(if complete { 20 } else { 2 });
-                        io.advance_time(period.min(target.duration_since(current)))?;
-                    }
-                    thread::sleep(Duration::from_millis(if initialized { 1 } else { 10 }));
-                }
-                Ok(())
+                let observation = held_pose(&io.field_dimensions)?;
+                crate::worker::bootstrap(io, clock, &observation, cancelled)
             })
             .join()
             .map_err(|_| color_eyre::eyre::eyre!("Robot initialization panicked"))?
@@ -188,6 +149,14 @@ impl Speed {
             Self::Sixteenfold => 16.0,
         }
     }
+    pub(crate) fn from_factor(factor: f64) -> color_eyre::Result<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|speed| speed.factor() == factor)
+            .ok_or_else(|| color_eyre::eyre::eyre!("Invalid playback speed {factor}"))
+    }
+
+    #[cfg(feature = "local")]
     pub fn label(self) -> &'static str {
         match self {
             Self::Quarter => "¼×",
@@ -249,115 +218,79 @@ impl Pacing {
     }
 }
 
-// At most one sample per robot may be in flight. Publication overlaps the next
-// physics tick, with a barrier before camera frames and before the next sample.
-// Custom controls require a fresh actuator packet before each physics tick.
-struct SensorPublication {
-    io: Robotics,
-    observation: crate::robot_io::Observation,
-    time: ros_z::time::Time,
-    completed: std::sync::mpsc::SyncSender<Result<(), String>>,
+#[cfg(feature = "local")]
+mod publication;
+#[cfg(feature = "local")]
+mod timing;
+#[cfg(feature = "local")]
+use publication::{ObservationPublisher, ObservationWorkers};
+
+struct State {
+    binding: RobotBinding,
+    controller: crate::simulated_sdk::Controller,
+    command_sequence: u64,
+    #[cfg(feature = "local")]
+    publisher: Option<ObservationPublisher>,
+    #[cfg(feature = "distributed")]
+    instance: Option<uuid::Uuid>,
 }
 
-struct ObservationWorkers {
-    sender: Option<crossbeam_channel::Sender<SensorPublication>>,
-    workers: Vec<thread::JoinHandle<()>>,
-}
-impl ObservationWorkers {
-    fn new(count: usize) -> Result<Self, String> {
-        // Every robot has at most one sample in flight, with at most ten robots.
-        let (sender, receiver) = crossbeam_channel::bounded::<SensorPublication>(10);
-        let mut pool = Self {
-            sender: Some(sender),
-            workers: Vec::new(),
-        };
-        for index in 0..count {
-            let receiver = receiver.clone();
-            let worker = thread::Builder::new()
-                .name(format!("simulator-pub-{index}"))
-                .spawn(move || {
-                    crate::cpu_affinity::worker();
-                    while let Ok(sample) = receiver.recv() {
-                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            sample
-                                .io
-                                .publish_observation(&sample.observation, sample.time)
-                                .map_err(|e| format!("Sensor publication: {e:#}"))
-                        }))
-                        .unwrap_or_else(|_| Err("Sensor worker panicked".into()));
-                        let _ = sample.completed.send(result);
-                    }
-                })
-                .map_err(|e| format!("Sensor worker: {e}"))?;
-            pool.workers.push(worker);
-        }
-        Ok(pool)
-    }
-}
-impl Drop for ObservationWorkers {
-    fn drop(&mut self) {
-        self.sender.take();
-        for worker in self.workers.drain(..) {
-            let _ = worker.join();
-        }
-    }
-}
-struct ObservationPublisher {
-    sender: crossbeam_channel::Sender<SensorPublication>,
-    io: Robotics,
-    completed: std::sync::mpsc::SyncSender<Result<(), String>>,
-    completion: std::sync::mpsc::Receiver<Result<(), String>>,
-    pending: bool,
-}
-impl ObservationPublisher {
-    fn new(io: Robotics, pool: &ObservationWorkers) -> Self {
-        let (completed, completion) = std::sync::mpsc::sync_channel(1);
-        Self {
-            sender: pool.sender.as_ref().unwrap().clone(),
-            io,
-            completed,
-            completion,
-            pending: false,
-        }
-    }
-    fn send(
+impl State {
+    fn apply(
         &mut self,
-        observation: crate::robot_io::Observation,
-        time: ros_z::time::Time,
+        endpoint: &Endpoint,
+        data: &mut crate::robot_io::Data,
+        _stopped: &AtomicBool,
     ) -> Result<(), String> {
-        if self.pending {
-            return Err("Previous sensor publication has not completed".into());
+        match *endpoint {
+            #[cfg(feature = "local")]
+            Endpoint::Local { ref io, .. } => {
+                io.finish_actuator_cycle(self.command_sequence, _stopped)?;
+                let control = io.actuator_control_ref();
+                self.controller.apply(&self.binding, data, &control);
+                self.command_sequence = control.command_sequence();
+            }
+            #[cfg(feature = "distributed")]
+            Endpoint::Remote(ref peer) => {
+                if self.instance != Some(peer.instance()) {
+                    self.controller = Default::default();
+                    self.command_sequence = 0;
+                    self.instance = Some(peer.instance());
+                }
+                // Acknowledgements are validated before the barrier is released.
+                // Independently guard against double consumption at the actuator.
+                let accepted = peer.accepted();
+                if !accepted.control.actuator_cycle_ready(self.command_sequence) {
+                    return Err(format!(
+                        "{} reused a Custom joint packet at tick {}",
+                        peer.id(),
+                        accepted.tick
+                    ));
+                }
+                self.controller
+                    .apply(&self.binding, data, &accepted.control);
+                self.command_sequence = accepted.control.command_sequence();
+            }
         }
-        self.sender
-            .send(SensorPublication {
-                io: self.io.clone(),
-                observation,
-                time,
-                completed: self.completed.clone(),
-            })
-            .map_err(|_| "Sensor workers stopped".to_owned())?;
-        self.pending = true;
         Ok(())
     }
-    fn finish(&mut self) -> Result<(), String> {
-        if !self.pending {
-            return Ok(());
-        }
-        let result = self
-            .completion
-            .recv()
-            .map_err(|_| "Sensor worker stopped".to_owned())?;
-        self.pending = false;
-        result
-    }
 }
-impl Drop for ObservationPublisher {
-    fn drop(&mut self) {
-        let _ = self.finish();
+
+#[cfg(feature = "local")]
+fn finish_publications(
+    states: &mut std::collections::BTreeMap<crate::RobotId, State>,
+) -> Result<(), String> {
+    for state in states.values_mut() {
+        if let Some(publisher) = &mut state.publisher {
+            publisher.finish()?;
+        }
     }
+    Ok(())
 }
 
 pub struct PhysicsWorker {
+    #[cfg(feature = "distributed")]
+    pub(crate) progress: Arc<Progress>,
     playback: Arc<Playback>,
     stop: Arc<AtomicBool>,
     failure: Option<String>,
@@ -372,6 +305,10 @@ impl PhysicsWorker {
         let initialized = ready.clone();
         let playback = Arc::new(Playback::default());
         let pacing_settings = playback.clone();
+        #[cfg(feature = "distributed")]
+        let progress = Arc::new(Progress::default());
+        #[cfg(feature = "distributed")]
+        let measurements = progress.clone();
         let run = move || {
             let cameras = rayon::ThreadPoolBuilder::new()
                 .num_threads(4)
@@ -379,21 +316,42 @@ impl PhysicsWorker {
                 .start_handler(|_| crate::cpu_affinity::worker())
                 .build()
                 .map_err(|e| format!("Camera workers: {e}"))?;
-            let publications = ObservationWorkers::new(4)?;
+            #[cfg(feature = "local")]
+            let publications = ObservationWorkers::new(
+                if team
+                    .members()
+                    .iter()
+                    .any(|m| matches!(&m.endpoint, Endpoint::Local { .. }))
+                {
+                    4
+                } else {
+                    0
+                },
+            )?;
+            #[cfg(feature = "distributed")]
+            let mut barrier = Barrier::new(measurements);
+            #[cfg(feature = "distributed")]
+            let mut last_boundary = crate::bevy_mujoco::LastBoundary::default();
+            #[cfg(feature = "distributed")]
+            let networked = team
+                .members()
+                .iter()
+                .any(|member| matches!(&member.endpoint, Endpoint::Remote(_)));
+            #[cfg(not(feature = "distributed"))]
+            let networked = false;
+            #[cfg(feature = "local")]
+            let mut timings = (!networked)
+                .then(timing::LocalTiming::from_environment)
+                .flatten();
             crate::cpu_affinity::physics();
             let mut pacing = Pacing::new();
-            struct State {
-                binding: RobotBinding,
-                controller: crate::simulated_sdk::Controller,
-                command_sequence: u64,
-                publisher: ObservationPublisher,
-            }
             let mut states = std::collections::BTreeMap::<crate::RobotId, State>::new();
             let mut contacts = GroundContacts::default();
             let mut placed = std::collections::HashSet::new();
             let mut generation = None;
             let mut last_frame = None;
             let mut sequence = 0;
+            #[cfg(feature = "local")]
             let mut pending_frames = Vec::<(Robotics, crate::observations::Frame)>::new();
             let mut samples = Vec::new();
             let mut observations = Vec::new();
@@ -403,16 +361,28 @@ impl PhysicsWorker {
                 if let Some(error) = team.poll_controller() {
                     return Err(error);
                 }
-                let members = team.members();
-                for member in &members {
-                    if let Some(error) = member.io.poll() {
-                        return Err(format!("Player {}: {error}", member.id));
-                    }
-                }
                 let period;
                 let mut advanced = false;
                 if let Some(mut world) = physics.try_lock() {
                     physics.apply_edits(&mut world);
+                    // Resolve the roster under the same lock as physical handover.
+                    let members = team.members();
+                    #[cfg(feature = "local")]
+                    for member in &members {
+                        match member.endpoint {
+                            Endpoint::Local { ref io, .. } => {
+                                if let Some(error) = io.poll() {
+                                    return Err(format!("Player {}: {error}", member.id));
+                                }
+                            }
+                            #[cfg(feature = "distributed")]
+                            Endpoint::Remote(_) => {}
+                        }
+                    }
+                    #[cfg(feature = "distributed")]
+                    let refresh = barrier.begin();
+                    #[cfg(not(feature = "distributed"))]
+                    let refresh = false;
                     let rebuilt = generation != Some(world.generation);
                     if rebuilt {
                         let mut previous = std::mem::take(&mut states);
@@ -431,73 +401,66 @@ impl PhysicsWorker {
                                     binding.reset_joints(world.data_mut());
                                     world.ground_object(entity, member.pose)?;
                                 }
-                                let previous = previous.remove(&member.id);
-                                let (controller, publisher, command_sequence) = previous
-                                    .map(|state| {
-                                        (state.controller, state.publisher, state.command_sequence)
-                                    })
-                                    .unwrap_or_else(|| {
-                                        (
-                                            Default::default(),
-                                            ObservationPublisher::new(
-                                                member.io.clone(),
-                                                &publications,
-                                            ),
-                                            0,
-                                        )
-                                    });
-                                states.insert(
-                                    member.id,
-                                    State {
+                                let state = match previous.remove(&member.id) {
+                                    Some(state) => State { binding, ..state },
+                                    None => State {
                                         binding,
-                                        controller,
-                                        publisher,
-                                        command_sequence,
+                                        controller: Default::default(),
+                                        command_sequence: 0,
+                                        #[cfg(feature = "distributed")]
+                                        instance: None,
+                                        #[cfg(feature = "local")]
+                                        publisher: match member.endpoint {
+                                            Endpoint::Local { ref io, .. } => {
+                                                Some(ObservationPublisher::new(
+                                                    io.clone(),
+                                                    &publications,
+                                                ))
+                                            }
+                                            #[cfg(feature = "distributed")]
+                                            Endpoint::Remote(_) => None,
+                                        },
                                     },
-                                );
+                                };
+                                states.insert(member.id, state);
                             }
                         }
                         generation = Some(world.generation);
                     }
                     period = Duration::from_secs_f64(world.data().model_opt().timestep);
                     let running = world.mode == SimulationMode::Running;
+                    #[cfg(feature = "local")]
                     if !running {
-                        for state in states.values_mut() {
-                            state.publisher.finish()?;
-                        }
+                        finish_publications(&mut states)?;
                         for (io, frame) in pending_frames.drain(..) {
                             io.publish_frame(frame);
                         }
                     }
                     let ready = states.len() == members.len();
-                    initialized.store(ready, Ordering::Release);
-                    if running || !ready || rebuilt {
+                    // The match owner explicitly requests one stationary
+                    // sample after finishing all parts of a remote edit.
+                    let initial = !initialized.load(Ordering::Relaxed);
+                    if running || !ready || rebuilt && (!networked || initial) || refresh {
                         let time = team.now();
                         if running {
                             world.prepare_step(|data| {
                                 // Cameras must follow their corresponding body inputs.
                                 // Other ticks can finish dynamics while publication runs.
+                                #[cfg(feature = "local")]
                                 if !pending_frames.is_empty() {
-                                    for state in states.values_mut() {
-                                        state.publisher.finish()?;
-                                    }
+                                    finish_publications(&mut states)?;
                                     for (io, frame) in pending_frames.drain(..) {
                                         io.publish_frame(frame);
                                     }
                                 }
                                 for member in &members {
                                     if let Some(state) = states.get_mut(&member.id) {
-                                        // Every active-motion tick consumes a new motor packet.
-                                        // This backpressure keeps policy/servo delay bounded as
-                                        // physics throughput increases.
-                                        member.io.finish_actuator_cycle(
-                                            state.command_sequence,
-                                            &stopped,
-                                        )?;
-                                        let control = member.io.actuator_control_ref();
-                                        state.controller.apply(&state.binding, data, &control);
-                                        state.command_sequence = control.command_sequence();
+                                        state.apply(&member.endpoint, data, &stopped)?;
                                     }
+                                }
+                                #[cfg(feature = "local")]
+                                if let Some(timing) = &mut timings {
+                                    timing.controlled(started);
                                 }
                                 Ok(())
                             })?;
@@ -522,7 +485,14 @@ impl PhysicsWorker {
                                 Some((index, observation))
                             },
                         ));
-                        let frame_due = rebuilt
+                        #[cfg(feature = "local")]
+                        if advanced && let Some(timing) = &mut timings {
+                            timing.sampled();
+                        }
+                        #[cfg(feature = "distributed")]
+                        barrier.sampled(started.elapsed());
+                        let frame_due = refresh
+                            || rebuilt
                             || !ready
                             || last_frame.is_none_or(|last| {
                                 time.duration_since(last) >= Duration::from_millis(33)
@@ -552,8 +522,13 @@ impl PhysicsWorker {
                                         .filter(|(id, _)| *id != member.id)
                                         .map(|(_, position)| *position)
                                         .collect::<Vec<_>>();
-                                    let field = member.io.field_dimensions;
-                                    let detections = member.io.needs_detections().then(|| {
+                                    let field = team
+                                        .configuration()
+                                        .field_configuration
+                                        .as_ref()
+                                        .unwrap()
+                                        .dimensions;
+                                    let detections = member.needs_detections().then(|| {
                                         crate::observations::detect_scene(
                                             world.data(),
                                             &observation,
@@ -568,19 +543,23 @@ impl PhysicsWorker {
                                         )
                                     });
                                     Some(crate::observations::Frame {
+                                        #[cfg(feature = "robot")]
                                         time,
                                         sequence,
+                                        #[cfg(feature = "robot")]
                                         epoch: world.object_epoch(member.entity.unwrap()),
+                                        #[cfg(feature = "robot")]
                                         sample: observation.clone(),
                                         balls: balls.clone(),
                                         robots: others,
                                         detections,
+                                        #[cfg(feature = "robot")]
                                         field,
                                     })
                                 } else {
                                     None
                                 };
-                                (member.id, member.io.clone(), observation, time, frame)
+                                (index, observation, time, frame)
                             };
                         if frame_due && observations.len() >= 4 {
                             cameras.install(|| {
@@ -593,38 +572,101 @@ impl PhysicsWorker {
                             samples.extend(observations.drain(..).map(make_sample));
                         }
                     }
-                    for state in states.values_mut() {
-                        state.publisher.finish()?;
+                    #[cfg(feature = "local")]
+                    if advanced && let Some(timing) = &mut timings {
+                        timing.camera();
                     }
-                    for (id, io, observation, time, frame) in samples.drain(..) {
-                        let state = states.get_mut(&id).unwrap();
-                        state.publisher.send(observation, time)?;
-                        if let Some(frame) = frame {
-                            pending_frames.push((io, frame));
+                    #[cfg(feature = "local")]
+                    finish_publications(&mut states)?;
+                    #[cfg(feature = "distributed")]
+                    barrier.dispatch(started.elapsed());
+                    for (index, observation, time, frame) in samples.drain(..) {
+                        let member = &members[index];
+                        match member.endpoint {
+                            #[cfg(feature = "local")]
+                            Endpoint::Local { ref io, .. } => {
+                                let state = states.get_mut(&member.id).unwrap();
+                                state.publisher.as_mut().unwrap().send(observation, time)?;
+                                if let Some(frame) = frame {
+                                    pending_frames.push((io.clone(), frame));
+                                }
+                            }
+                            #[cfg(feature = "distributed")]
+                            Endpoint::Remote(ref peer) => {
+                                let epoch = world.object_epoch(member.entity.unwrap());
+                                barrier.submit(peer, observation, time, epoch, frame, advanced)?;
+                            }
                         }
                     }
                     if advanced {
+                        #[cfg(feature = "local")]
+                        if let Some(timing) = &mut timings {
+                            timing.dispatched();
+                        }
+                        #[cfg(feature = "distributed")]
+                        let integration = Instant::now();
+                        #[cfg(feature = "distributed")]
+                        if networked {
+                            last_boundary.capture(&world);
+                        }
                         world.integrate();
+                        #[cfg(feature = "distributed")]
+                        if networked && world.remaining_steps != Some(1) {
+                            world.prepare_kinematics();
+                        }
+                        #[cfg(feature = "distributed")]
+                        barrier.integrated(integration.elapsed());
+                        #[cfg(feature = "local")]
+                        if let Some(timing) = &mut timings {
+                            timing.integrated();
+                        }
+                    }
+                    #[cfg(feature = "distributed")]
+                    if let Err(error) = barrier.finish(advanced, &stopped) {
+                        if networked && advanced {
+                            last_boundary.restore_view(&mut world);
+                        }
+                        return Err(error);
+                    }
+                    if advanced {
                         team.advance(period)
                             .map_err(|error| format!("Simulation clock: {error:#}"))?;
                         if let Some(remaining) = &mut world.remaining_steps {
                             *remaining = remaining.saturating_sub(1);
                             if *remaining == 0 {
                                 world.mode = SimulationMode::Paused;
+                                #[cfg(feature = "distributed")]
+                                world.forward();
                             }
                         }
                     }
+                    initialized.store(ready, Ordering::Release);
                     physics.publish_view_if_requested(&world);
                 } else {
                     // A scene reader only borrowed the world. Retry promptly rather
                     // than spending an entire physics tick idle after it releases it.
                     period = Duration::from_micros(100);
                 }
+                #[cfg(feature = "local")]
+                if advanced && let Some(timing) = &mut timings {
+                    timing.finished(started, period.div_f64(pacing_settings.speed().factor()));
+                }
+                #[cfg(feature = "distributed")]
+                let missed = advanced
+                    && started.elapsed() > period.div_f64(pacing_settings.speed().factor());
                 pacing.finish(started, period, advanced, &pacing_settings);
+                #[cfg(feature = "local")]
+                if advanced && let Some(timing) = &mut timings {
+                    timing.paced(started);
+                }
+                #[cfg(feature = "distributed")]
+                if advanced {
+                    barrier.record(started, missed);
+                }
             }
-            for state in states.values_mut() {
-                state.publisher.finish()?;
-            }
+            #[cfg(feature = "local")]
+            finish_publications(&mut states)?;
+            #[cfg(feature = "local")]
             for (io, frame) in pending_frames {
                 io.publish_frame(frame);
             }
@@ -635,6 +677,8 @@ impl PhysicsWorker {
             .spawn(run)
             .expect("failed to start physics worker");
         Self {
+            #[cfg(feature = "distributed")]
+            progress,
             playback,
             stop,
             ready,
@@ -651,6 +695,11 @@ impl PhysicsWorker {
     }
     pub(crate) fn actual_speed(&self) -> f32 {
         f32::from_bits(self.playback.actual.load(Ordering::Relaxed))
+    }
+
+    #[cfg(feature = "distributed")]
+    pub(crate) fn interrupt(&self) {
+        self.stop.store(true, Ordering::Release);
     }
 
     pub fn ready(&self) -> bool {
@@ -672,7 +721,7 @@ impl PhysicsWorker {
         }
         self.failure.clone()
     }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "local"))]
     pub fn start(physics: SharedPhysics, io: Robotics) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
@@ -822,6 +871,8 @@ impl PhysicsWorker {
             Ok(())
         });
         Self {
+            #[cfg(feature = "distributed")]
+            progress: Default::default(),
             playback,
             stop,
             failure: None,
@@ -839,6 +890,7 @@ impl Drop for PhysicsWorker {
     }
 }
 
+#[cfg(feature = "local")]
 pub fn reset(world: &mut World) {
     let selected = world.resource::<crate::team::Team>().selected();
     world.resource::<SharedPhysics>().edit(move |physics| {
@@ -857,7 +909,7 @@ pub fn reset(world: &mut World) {
                 robot,
                 crate::team::on_field_side(
                     member.pose,
-                    (member.pose.translation.x > 0.0) != member.io.away(),
+                    (member.pose.translation.x > 0.0) != member.away(),
                 ),
             )?;
         }
@@ -865,6 +917,6 @@ pub fn reset(world: &mut World) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "local"))]
 #[path = "profile_tests.rs"]
 mod tests;

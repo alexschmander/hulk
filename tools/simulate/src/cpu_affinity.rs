@@ -1,17 +1,121 @@
 //! Keep CPU-heavy robot tasks off the physics core on larger Linux hosts.
-#[cfg(target_os = "linux")]
-pub(crate) use linux::{configure_child, physics, restore_child, worker};
+#[cfg(all(target_os = "linux", feature = "local"))]
+pub(crate) use linux::{configure_child, restore_child};
+#[cfg(all(target_os = "linux", feature = "physics"))]
+pub(crate) use linux::{physics, worker};
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), feature = "physics"))]
 pub(crate) fn physics() {}
-#[cfg(not(target_os = "linux"))]
+// Standalone workers inherit their process mask, set once at registration.
+#[cfg(not(all(target_os = "linux", feature = "physics")))]
 pub(crate) fn worker() {}
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), feature = "local"))]
 pub(crate) fn configure_child(_: &mut tokio::process::Command) {}
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), feature = "local"))]
 pub(crate) fn restore_child() {}
 
-#[cfg(target_os = "linux")]
+/// One optional hint in the startup handshake. CPU numbers only have meaning
+/// on the same running kernel. A worker cannot infer the server's choice from
+/// its own affinity mask, even when both processes share the same machine.
+#[cfg(feature = "distributed")]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PhysicsCore {
+    boot: String,
+    cpus: Vec<usize>,
+}
+
+#[cfg(all(feature = "distributed", target_os = "linux"))]
+mod reservation {
+    use super::PhysicsCore;
+    use sha2::{Digest, Sha256};
+
+    fn boot() -> Option<String> {
+        let value = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+        let id = uuid::Uuid::parse_str(value.trim()).ok()?;
+        Some(format!("{:x}", Sha256::digest(id.as_bytes())))
+    }
+
+    #[cfg(feature = "physics")]
+    pub(crate) fn physics_core() -> Option<PhysicsCore> {
+        Some(PhysicsCore {
+            boot: boot()?,
+            cpus: super::linux::reserved()?,
+        })
+    }
+
+    #[cfg(feature = "robot")]
+    fn exclude(
+        mut mask: nix::sched::CpuSet,
+        local_boot: &str,
+        reserved: &PhysicsCore,
+    ) -> Option<nix::sched::CpuSet> {
+        if reserved.boot != local_boot {
+            return None;
+        }
+        for &cpu in &reserved.cpus {
+            mask.unset(cpu).ok()?;
+        }
+        // Respect cpusets and taskset, including a deliberate pin to just
+        // the same core. Never widen the inherited set.
+        (0..nix::sched::CpuSet::count())
+            .any(|cpu| mask.is_set(cpu).unwrap_or(false))
+            .then_some(mask)
+    }
+
+    #[cfg(feature = "robot")]
+    pub(crate) fn standalone_worker(reserved: Option<&PhysicsCore>) {
+        use nix::{
+            sched::{sched_getaffinity, sched_setaffinity},
+            unistd::Pid,
+        };
+        #[cfg(feature = "physics")]
+        super::linux::standalone();
+        let current = Pid::from_raw(0);
+        if let Some(reserved) = reserved
+            && let Some(local) = boot()
+            && let Ok(mask) = sched_getaffinity(current)
+            && let Some(workers) = exclude(mask, &local, reserved)
+        {
+            let _ = sched_setaffinity(current, &workers);
+        }
+    }
+
+    #[cfg(all(test, feature = "robot"))]
+    #[test]
+    fn only_a_shared_kernel_can_reserve_cpus_inside_the_inherited_mask() {
+        use nix::sched::CpuSet;
+        let mut allowed = CpuSet::new();
+        for cpu in [1, 2, 5] {
+            allowed.set(cpu).unwrap();
+        }
+        let mut server = PhysicsCore {
+            boot: "compute-a".into(),
+            cpus: vec![1, 5],
+        };
+        assert!(exclude(allowed, "compute-b", &server).is_none());
+        let remaining = exclude(allowed, "compute-a", &server).unwrap();
+        for cpu in 0..CpuSet::count() {
+            assert_eq!(remaining.is_set(cpu).unwrap(), cpu == 2);
+        }
+        server.cpus.push(2);
+        assert!(exclude(allowed, "compute-a", &server).is_none());
+        server.cpus = vec![CpuSet::count()];
+        assert!(exclude(allowed, "compute-a", &server).is_none());
+    }
+}
+
+#[cfg(all(feature = "distributed", feature = "physics", target_os = "linux"))]
+pub(crate) use reservation::physics_core;
+#[cfg(all(feature = "distributed", feature = "robot", target_os = "linux"))]
+pub(crate) use reservation::standalone_worker;
+#[cfg(all(feature = "distributed", feature = "physics", not(target_os = "linux")))]
+pub(crate) fn physics_core() -> Option<PhysicsCore> {
+    None
+}
+#[cfg(all(feature = "distributed", feature = "robot", not(target_os = "linux")))]
+pub(crate) fn standalone_worker(_: Option<&PhysicsCore>) {}
+
+#[cfg(all(target_os = "linux", feature = "physics"))]
 mod linux {
     use nix::{
         sched::{CpuSet, sched_getaffinity, sched_setaffinity},
@@ -19,11 +123,15 @@ mod linux {
     };
     use std::{cmp::Reverse, collections::BTreeSet, fs, path::PathBuf, sync::OnceLock};
 
+    #[cfg(feature = "local")]
     const INHERITED_CPUS: &str = "HULK_SIMULATOR_INHERITED_CPUS";
     struct Placement {
+        #[cfg(feature = "local")]
         inherited: CpuSet,
         physics: CpuSet,
         workers: CpuSet,
+        #[cfg(feature = "distributed")]
+        reserved: Vec<usize>,
     }
 
     fn cpus(text: &str) -> Option<Vec<usize>> {
@@ -109,20 +217,37 @@ mod linux {
         let mut physics = CpuSet::new();
         physics.set(core[0]).ok()?;
         Some(Placement {
+            #[cfg(feature = "local")]
             inherited: allowed,
             physics,
             workers,
+            #[cfg(feature = "distributed")]
+            reserved: core,
         })
     }
 
+    static PLACEMENT: OnceLock<Option<Placement>> = OnceLock::new();
+
     fn placement() -> Option<&'static Placement> {
-        static PLACEMENT: OnceLock<Option<Placement>> = OnceLock::new();
         PLACEMENT.get_or_init(discover).as_ref()
+    }
+
+    #[cfg(feature = "distributed")]
+    pub(super) fn reserved() -> Option<Vec<usize>> {
+        Some(placement()?.reserved.clone())
+    }
+
+    #[cfg(all(feature = "distributed", feature = "robot"))]
+    pub(super) fn standalone() {
+        // A combined build running the robot executable must not discover
+        // a second physics core on the worker host.
+        let _ = PLACEMENT.set(None);
     }
 
     // The owned MCP server also processes observations. Exclude it from the
     // physics core, then restore the original set before its child discovers
     // the same placement. No affinity is widened beyond that inherited set.
+    #[cfg(feature = "local")]
     pub(crate) fn configure_child(command: &mut tokio::process::Command) {
         command.env_remove(INHERITED_CPUS);
         if let Some(placement) = placement() {
@@ -134,6 +259,7 @@ mod linux {
             command.env(INHERITED_CPUS, inherited);
         }
     }
+    #[cfg(feature = "local")]
     pub(crate) fn restore_child() {
         let Some(cpus) = std::env::var(INHERITED_CPUS)
             .ok()

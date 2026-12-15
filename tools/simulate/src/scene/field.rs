@@ -64,18 +64,10 @@ fn spawn_field(
         })),
     ));
 
-    for (index, transform) in goal_transforms(&dimensions).into_iter().enumerate() {
+    for (index, transform) in goal::transforms(&dimensions).into_iter().enumerate() {
         let entity = goal::spawn(&mut commands, &object_assets.goal, transform);
         commands.entity(entity).insert(FieldGoal(index));
     }
-}
-
-fn goal_transforms(dimensions: &FieldDimensions) -> [Transform; 2] {
-    let half_length = dimensions.length / 2.0;
-    [
-        Transform::from_xyz(-half_length, 0.0, 0.0),
-        Transform::from_xyz(half_length, 0.0, 0.0).with_rotation(Quat::from_rotation_y(PI)),
-    ]
 }
 
 fn update_field(
@@ -96,7 +88,7 @@ fn update_field(
         .insert(markings.id(), field_mesh(dimensions))
         .expect("field markings mesh should exist");
 
-    let transforms = goal_transforms(dimensions);
+    let transforms = goal::transforms(dimensions);
     for (entity, goal, mut transform) in &mut goals {
         *transform = transforms[goal.0];
         let pose = *transform;
@@ -218,7 +210,7 @@ mod tests {
 
     #[test]
     fn goals_are_placed_on_goal_lines_and_face_outward() {
-        let [negative, positive] = goal_transforms(&FieldDimensions::SPL_2025);
+        let [negative, positive] = goal::transforms(&FieldDimensions::SPL_2025);
 
         assert_eq!(negative.translation, Vec3::new(-4.5, 0.0, 0.0));
         assert_eq!(positive.translation, Vec3::new(4.5, 0.0, 0.0));

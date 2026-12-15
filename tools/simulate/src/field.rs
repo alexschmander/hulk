@@ -98,7 +98,7 @@ impl FieldConfiguration {
         let mut height = serde_json::Value::Null;
         for layer in [
             root.join("base"),
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("parameters"),
+            crate::assets::simulator_root().join("parameters"),
             location,
         ] {
             let global = layer.join("global.json5");

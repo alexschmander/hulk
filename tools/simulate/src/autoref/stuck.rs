@@ -28,6 +28,11 @@ pub(super) struct Stuck {
 }
 
 impl Stuck {
+    #[cfg(feature = "distributed")]
+    pub(super) fn placed(&mut self, id: crate::RobotId) {
+        self.near_since[super::side(id.team)][usize::from(id.number - 1)] = None;
+    }
+
     pub fn update(&mut self, gc: &GameController, world: &World, enabled: bool) -> Option<VAction> {
         let now = gc.get_time();
         let game = gc.get_game(false);

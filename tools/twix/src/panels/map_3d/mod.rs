@@ -32,10 +32,13 @@ mod associations;
 mod camera;
 mod field;
 #[cfg(test)]
-mod gpu_test;
+pub(super) mod gpu_test;
 mod observation;
 mod robot;
 mod transforms;
+
+#[cfg(feature = "remote-simulator")]
+pub(super) use {field::field_markings_mesh, robot::pickable_robot_mesh};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 enum PoseSource {

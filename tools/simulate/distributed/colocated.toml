@@ -1,0 +1,20 @@
+version = 1
+
+[match]
+location = "hsl_middle"
+profile = "localization"
+competition = "middle"
+referee = "automatic"
+speed = 16
+ball = "location"
+record_mcap = false
+
+# Launch this group on the server host. Only Twix runs on the laptop.
+[placement]
+compute_a = [
+    "hulks/1", "hulks/2", "hulks/3", "hulks/4", "hulks/5",
+    "opponents/1", "opponents/2", "opponents/3", "opponents/4", "opponents/5",
+]
+
+[build]
+default = "reference"

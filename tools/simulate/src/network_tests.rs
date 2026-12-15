@@ -260,7 +260,6 @@ async fn real_udp_game_controller_returns_penalties_and_team_messages() {
         .unwrap();
     let mut tasks = JoinSet::new();
     tasks.spawn(global_parameter_provider::run_boxed(context.clone()));
-    tasks.spawn(behavior_node::run_boxed(context.clone()));
     drop(gc_port);
     drop(hsl_port);
     let (_control, sdk) = crate::simulated_sdk::start(&tokio::runtime::Handle::current(), &context)
@@ -284,8 +283,24 @@ async fn real_udp_game_controller_returns_penalties_and_team_messages() {
             }
             assert!(tasks.try_join_next().is_none(), "a network node exited");
         }
+        // The game-state filter can become ready before the behavior node
+        // subscribes to the controller address. Exercise that startup order.
+        tasks.spawn(behavior_node::run_boxed(context.clone()));
         let mut buffer = [0; 1024];
-        let length = returns.recv(&mut buffer).await.unwrap();
+        let length = loop {
+            // Like the real controller, keep announcing our address until
+            // the new subscriber receives a contact and answers via UDP.
+            sender
+                .send_to(&game_packet(1, false), gc_address)
+                .await
+                .unwrap();
+            if let Ok(reply) =
+                tokio::time::timeout(Duration::from_millis(50), returns.recv(&mut buffer)).await
+            {
+                break reply.unwrap();
+            }
+            assert!(tasks.try_join_next().is_none(), "a network node exited");
+        };
         assert_eq!(&buffer[..4], b"RGrt");
         assert_eq!(length, 32);
         assert_eq!(buffer[5], 3);
@@ -386,6 +401,14 @@ async fn upstream_hsl_game_controller_roundtrip() {
         .build()
         .await
         .unwrap();
+    // This small network fixture has no pose or primary-state producer. Send
+    // a marker through the real message handler so the upstream runtime can
+    // independently verify the team channel and account for the original.
+    let team_output = node
+        .publisher::<types::messages::OutgoingMessage>("outputs/message")
+        .build()
+        .await
+        .unwrap();
     let mut tasks = JoinSet::new();
     tasks.spawn(global_parameter_provider::run_boxed(context.clone()));
     tasks.spawn(behavior_node::run_boxed(context.clone()));
@@ -437,6 +460,20 @@ async fn upstream_hsl_game_controller_roundtrip() {
         while !raw_game.get_latest().is_some_and(|value| value.as_ref().as_ref().is_some_and(|game| game.game_state == hsl_network_messages::GameState::Playing)) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        let budget = || raw_game.get_latest().and_then(|value| value.as_ref().as_ref()
+            .map(|game| game.hulks_team.remaining_amount_of_messages));
+        let initial = budget().unwrap();
+        let marker = types::messages::OutgoingMessage::Hsl(HulkMessage::State(StateMessage {
+            player_number: PlayerNumber::Three,
+            pose: Default::default(),
+            ball_position: None,
+            head_yaw: 0.25,
+        }));
+        team_output.publish(context.clock().now(), &marker).await.unwrap();
+        while budget() == Some(initial) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(budget(), Some(initial - 1));
         clock_driver.abort();
         let _ = clock_driver.await;
         let frozen = context.clock().now();

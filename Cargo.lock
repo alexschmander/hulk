@@ -10343,6 +10343,7 @@ dependencies = [
  "bytes",
  "camera_matrix_calculator",
  "cdr",
+ "clap",
  "color-eyre",
  "controller_handler",
  "coordinate_systems",
@@ -10363,6 +10364,7 @@ dependencies = [
  "global_parameter_provider",
  "ground_provider",
  "hardware_interface",
+ "hsl_network",
  "hsl_network_messages",
  "image",
  "json5",
@@ -10386,6 +10388,7 @@ dependencies = [
  "nix",
  "obstacle_filter",
  "odometry",
+ "parking_lot",
  "player_states_receiver",
  "primary_state_filter",
  "projection",
@@ -10407,6 +10410,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2 0.10.9",
+ "simulator-protocol",
  "socket2 0.6.5",
  "support_foot_estimator",
  "team_ball_filter",
@@ -10414,6 +10418,7 @@ dependencies = [
  "tikv-jemallocator",
  "tokio",
  "tokio-util",
+ "toml 1.2.1+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
  "types",
@@ -10432,6 +10437,16 @@ dependencies = [
  "pyo3",
  "ros2",
  "serde",
+]
+
+[[package]]
+name = "simulator-protocol"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -11449,6 +11464,7 @@ dependencies = [
  "serde",
  "serde_json",
  "simulate",
+ "simulator-protocol",
  "tempfile",
  "thiserror 2.0.21",
  "tikv-jemallocator",

@@ -1,18 +1,29 @@
 //! Simulator-side replacement for the manufacturer's mode, joint and LED controllers.
-use booster::{LedColor, LowCommand, RobotMode, RpcReqMsg, RpcRespMsg};
+use booster::{LedColor, LowCommand, RobotMode};
+#[cfg(feature = "robot")]
+use booster::{RpcReqMsg, RpcRespMsg};
+#[cfg(feature = "robot")]
 use color_eyre::{Result, eyre::eyre};
+#[cfg(feature = "physics")]
 use mujoco_rs::prelude::{MjData, MjModel};
+#[cfg(feature = "robot")]
 use ros_z::prelude::Context;
+#[cfg(feature = "robot")]
 use tokio::{runtime::Handle, sync::watch, task::JoinHandle};
 
+#[cfg(feature = "physics")]
 use crate::robot_io::RobotBinding;
 
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "distributed", derive(serde::Serialize, serde::Deserialize))]
 pub struct Control {
     pub mode: RobotMode,
     pub command: Option<LowCommand>,
-    generation: u64,
-    command_sequence: u64,
+    pub(crate) generation: u64,
+    pub(crate) command_sequence: u64,
+    /// Worker logical receipt time. This does not claim a particular sensor sample was consumed.
+    #[cfg(feature = "distributed")]
+    pub(crate) received_ns: i64,
     /// None means no active LED override; firmware-owned colors are not simulated.
     pub led: Option<LedColor>,
 }
@@ -24,6 +35,8 @@ impl Default for Control {
             command: None,
             generation: 0,
             command_sequence: 0,
+            #[cfg(feature = "distributed")]
+            received_ns: 0,
             led: None,
         }
     }
@@ -50,6 +63,7 @@ impl Control {
             })
     }
 
+    #[cfg(feature = "robot")]
     fn change_mode(&mut self, mode: RobotMode) {
         if self.mode != mode {
             self.mode = mode;
@@ -63,6 +77,7 @@ impl Control {
 
 // Custom control includes standing balance, not only locomotion. A packet must
 // arrive between physics ticks even when the behavior command itself is unchanged.
+#[cfg(feature = "robot")]
 pub(crate) async fn finish_actuator_cycle(
     mut updates: watch::Receiver<Control>,
     previous: u64,
@@ -85,6 +100,7 @@ pub(crate) async fn finish_actuator_cycle(
     }
 }
 
+#[cfg(feature = "robot")]
 pub async fn start(
     runtime: &Handle,
     context: &Context,
@@ -105,6 +121,8 @@ pub async fn start(
         .declare_subscriber("rt/joint_ctrl")
         .await
         .map_err(|e| eyre!("{e}"))?;
+    #[cfg(feature = "distributed")]
+    let clock = context.clock().clone();
     let session = context.session().clone();
     let (updates, control) = watch::channel(Control::default());
     let task = runtime.spawn(async move {
@@ -163,11 +181,15 @@ pub async fn start(
                     match cdr::deserialize::<LowCommand>(&sample.payload().to_bytes())
                         .map_err(|e| eyre!("{e}"))
                         .and_then(|command| {
-                            RobotBinding::validate_command(&command)?;
+                            crate::robot_io::validate_command(&command)?;
                             Ok(command)
                         }) {
                         Ok(command) => {
                             control.command_sequence = control.command_sequence.wrapping_add(1);
+                            #[cfg(feature = "distributed")]
+                            {
+                                control.received_ns = clock.now().as_nanos();
+                            }
                             control.command = Some(command);
                             updates.send_replace(control.clone());
                         }
@@ -180,6 +202,7 @@ pub async fn start(
     Ok((control, task))
 }
 
+#[cfg(feature = "robot")]
 async fn respond(session: &zenoh::Session, topic: &str, uuid: String, body: Option<String>) {
     let response = RpcRespMsg {
         uuid,
@@ -197,6 +220,7 @@ async fn respond(session: &zenoh::Session, topic: &str, uuid: String, body: Opti
     }
 }
 
+#[cfg(feature = "robot")]
 fn requested_led(request: &RpcReqMsg) -> Result<Option<LedColor>> {
     let header: serde_json::Value = serde_json::from_str(&request.header)?;
     match header["api_id"].as_i64() {
@@ -206,6 +230,7 @@ fn requested_led(request: &RpcReqMsg) -> Result<Option<LedColor>> {
     }
 }
 
+#[cfg(feature = "robot")]
 fn requested_mode(request: &RpcReqMsg) -> Option<RobotMode> {
     let header: serde_json::Value = serde_json::from_str(&request.header).ok()?;
     let body: serde_json::Value = serde_json::from_str(&request.body).ok()?;
@@ -221,7 +246,9 @@ fn requested_mode(request: &RpcReqMsg) -> Option<RobotMode> {
 }
 
 // Simulator approximations, not Booster's proprietary gains or preparation trajectory.
+#[cfg(feature = "physics")]
 const DAMPING_KD: f32 = 1.0;
+#[cfg(feature = "physics")]
 const PREPARE_SECONDS: f64 = 2.0;
 // Serial order: head, left arm, right arm, left leg, right leg. Arm targets match
 // fall detection's Prepare readiness pose; ankle targets keep the simulated feet level.
@@ -231,17 +258,20 @@ pub(crate) const PREPARE_POSE: [f32; 22] = [
     0.0, 0.0, 0.4, -0.2, 0.0,
 ];
 
+#[cfg(feature = "physics")]
 #[derive(Default)]
 pub struct Controller {
     prepare: Option<Prepare>,
 }
 
+#[cfg(feature = "physics")]
 struct Prepare {
     generation: u64,
     start_time: f64,
     start_positions: [f32; 22],
 }
 
+#[cfg(feature = "physics")]
 impl Controller {
     pub fn apply(
         &mut self,
@@ -305,7 +335,7 @@ impl Controller {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "robot"))]
 mod tests {
     use super::*;
     #[tokio::test]
@@ -377,8 +407,11 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "physics")]
     use mujoco_rs::prelude::{MjData, MjSpec, MjtGeom, MjtObj};
-    use ros_z::{parameter::NodeParametersExt, prelude::ContextBuilder};
+    #[cfg(feature = "physics")]
+    use ros_z::parameter::NodeParametersExt;
+    use ros_z::prelude::ContextBuilder;
     use std::time::Duration;
 
     async fn request(context: &Context, api: i32, mode: i32) -> bool {
@@ -770,6 +803,7 @@ mod tests {
         context.shutdown().unwrap();
     }
 
+    #[cfg(feature = "physics")]
     fn model() -> MjData<Box<mujoco_rs::prelude::MjModel>> {
         let mut spec =
             MjSpec::from_xml(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/k1_robot.xml")).unwrap();
@@ -782,6 +816,7 @@ mod tests {
         data
     }
 
+    #[cfg(feature = "physics")]
     #[test]
     fn damping_releases_position_targets_and_opposes_joint_velocity() {
         let mut data = model();
@@ -829,6 +864,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "physics")]
     #[test]
     fn prepare_moves_measured_joints_and_uses_simulation_time() {
         let mut data = model();
@@ -884,6 +920,7 @@ mod tests {
         assert!(data.ctrl().iter().all(|torque| torque.abs() < 1e-5));
     }
 
+    #[cfg(feature = "physics")]
     #[tokio::test(flavor = "multi_thread")]
     async fn prepare_makes_a_fallen_robot_ready_for_the_real_detector() {
         let calibration = tempfile::tempdir().unwrap();

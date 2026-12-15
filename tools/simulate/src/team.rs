@@ -1,8 +1,18 @@
+use crate::Configuration;
+#[cfg(all(test, feature = "local"))]
+use crate::robot_id;
+pub(crate) use crate::{RobotId, TeamId};
+#[cfg(feature = "distributed")]
+use crate::{distributed::peer::Peer, parameters::BallParameters};
+#[cfg(feature = "local")]
 use crate::{
     network::Network,
-    robotics::{Configuration, RobotSettings, Robotics},
+    robotics::{RobotSettings, Robotics},
 };
+#[cfg(feature = "local")]
+pub(crate) use crate::{robot_namespace, transport_scope};
 use bevy::prelude::*;
+#[cfg(feature = "local")]
 use color_eyre::{
     Result,
     eyre::{ensure, eyre},
@@ -12,33 +22,195 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
+#[cfg(feature = "local")]
 use tokio::runtime::Handle;
 
 #[derive(Clone)]
 pub(crate) struct Member {
     pub id: RobotId,
-    pub io: Robotics,
+    pub endpoint: Endpoint,
     pub entity: Option<Entity>,
     pub pose: Transform,
-    _network: Arc<crate::network::Connection>,
 }
+
+#[derive(Clone)]
+pub(crate) enum Endpoint {
+    #[cfg(feature = "local")]
+    Local {
+        io: Robotics,
+        _network: Arc<crate::network::Connection>,
+    },
+    #[cfg(feature = "distributed")]
+    Remote(Peer),
+}
+
+impl Member {
+    /// Used only by the owned Twix and MCP adapters.
+    #[cfg(feature = "local")]
+    pub fn local(&self) -> &Robotics {
+        match &self.endpoint {
+            Endpoint::Local { io, .. } => io,
+            #[cfg(feature = "distributed")]
+            Endpoint::Remote(_) => unreachable!("a local adapter cannot own a network player"),
+        }
+    }
+
+    pub fn away(&self) -> bool {
+        match self.endpoint {
+            #[cfg(feature = "local")]
+            Endpoint::Local { ref io, .. } => io.away(),
+            #[cfg(feature = "distributed")]
+            Endpoint::Remote(ref peer) => peer.accepted().away,
+        }
+    }
+    pub fn penalized(&self) -> bool {
+        match self.endpoint {
+            #[cfg(feature = "local")]
+            Endpoint::Local { ref io, .. } => io
+                .primary
+                .get_latest()
+                .is_some_and(|state| *state == types::primary_state::PrimaryState::Penalized),
+            #[cfg(feature = "distributed")]
+            Endpoint::Remote(ref peer) => peer.accepted().penalized,
+        }
+    }
+    pub fn whistle(&self) -> color_eyre::Result<()> {
+        match self.endpoint {
+            #[cfg(feature = "local")]
+            Endpoint::Local { ref io, .. } => io.whistle(),
+            #[cfg(feature = "distributed")]
+            Endpoint::Remote(ref peer) => peer.input(simulator_protocol::Input::Whistle)?,
+        }
+        Ok(())
+    }
+    pub fn needs_detections(&self) -> bool {
+        match self.endpoint {
+            #[cfg(feature = "local")]
+            Endpoint::Local { ref io, .. } => io.needs_detections(),
+            #[cfg(feature = "distributed")]
+            Endpoint::Remote(ref peer) => peer.accepted().needs_detections,
+        }
+    }
+}
+
 #[derive(Resource, Clone)]
 pub(crate) struct Team(Arc<Inner>);
+
 struct Inner {
-    cancelled: Arc<std::sync::atomic::AtomicBool>,
-    runtime: Handle,
     configuration: Configuration,
     clock: Clock,
-    clock_sink: Mutex<Option<Arc<dyn Fn(i64) + Send + Sync>>>,
-    recording_directory: std::path::PathBuf,
     referee: Option<crate::autoref::AutoRef>,
-    network: tokio::sync::Mutex<Network>,
     members: Mutex<BTreeMap<RobotId, Member>>,
+    #[cfg(feature = "local")]
+    local: Option<Local>,
+    #[cfg(feature = "distributed")]
+    ball: Mutex<Option<BallParameters>>,
+}
+
+#[cfg(feature = "local")]
+type ClockSink = Arc<dyn Fn(i64) + Send + Sync>;
+
+#[cfg(feature = "local")]
+struct Local {
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+    runtime: Handle,
+    clock_sink: Mutex<Option<ClockSink>>,
+    recording_directory: std::path::PathBuf,
+    network: tokio::sync::Mutex<Network>,
     selected: Mutex<RobotId>,
     controller: Mutex<Option<crate::controller::Controller>>,
     _lease: Option<Arc<crate::Lease>>,
 }
+
+#[cfg(feature = "distributed")]
 impl Team {
+    pub(crate) fn distributed(
+        configuration: Configuration,
+        clock: Clock,
+        referee: Option<crate::autoref::AutoRef>,
+        ball: BallParameters,
+        players: BTreeMap<RobotId, Peer>,
+    ) -> Self {
+        let field = &configuration
+            .field_configuration
+            .as_ref()
+            .unwrap()
+            .dimensions;
+        let members = players
+            .into_iter()
+            .map(|(id, peer)| {
+                let pose = on_field_side(spawn_pose(field, id.number - 1), peer.accepted().away);
+                (
+                    id,
+                    Member {
+                        id,
+                        endpoint: Endpoint::Remote(peer),
+                        entity: None,
+                        pose,
+                    },
+                )
+            })
+            .collect();
+        Self(Arc::new(Inner {
+            configuration,
+            clock,
+            referee,
+            members: Mutex::new(members),
+            ball: Mutex::new(Some(ball)),
+            #[cfg(feature = "local")]
+            local: None,
+        }))
+    }
+
+    /// The caller holds the physics lock at a fully acknowledged pause.
+    pub(crate) fn replace(&self, id: RobotId, peer: Peer) {
+        self.0
+            .members
+            .lock()
+            .unwrap()
+            .get_mut(&id)
+            .unwrap()
+            .endpoint = Endpoint::Remote(peer);
+    }
+
+    pub(crate) fn ball_parameters(&self) -> BallParameters {
+        self.0
+            .ball
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("distributed ball settings")
+            .clone()
+    }
+
+    pub(crate) fn set_ball_parameters(&self, ball: BallParameters) {
+        *self.0.ball.lock().unwrap() = Some(ball);
+    }
+}
+
+#[cfg(feature = "local")]
+fn check_initial_players(
+    results: impl IntoIterator<Item = (RobotId, Result<RobotId>)>,
+) -> Result<()> {
+    // The first player in roster order can be a sibling that was cancelled
+    // after a later player failed. Keep every failure and its robot identity.
+    let failures: Vec<_> = results
+        .into_iter()
+        .filter_map(|(id, result)| result.err().map(|error| format!("{id}: {error:#}")))
+        .collect();
+    ensure!(
+        failures.is_empty(),
+        "Robot initialization failed\n{}",
+        failures.join("\n")
+    );
+    Ok(())
+}
+
+#[cfg(feature = "local")]
+impl Team {
+    fn local(&self) -> &Local {
+        self.0.local.as_ref().expect("locally owned team")
+    }
     #[cfg(test)]
     pub async fn new(runtime: Handle, configuration: Configuration) -> Result<Self> {
         Self::new_cancellable(
@@ -92,18 +264,22 @@ impl Team {
             Network::new(3838, 3939).await?
         };
         let team = Self(Arc::new(Inner {
-            cancelled,
-            _lease: lease.map(Arc::new),
-            runtime,
             clock,
-            clock_sink: Mutex::new(None),
-            recording_directory,
-            network: tokio::sync::Mutex::new(network),
             referee,
             members: Mutex::new(BTreeMap::new()),
-            selected: Mutex::new(RobotId::FIRST),
-            controller: Mutex::new(None),
             configuration: configuration.clone(),
+            #[cfg(feature = "distributed")]
+            ball: Mutex::new(None),
+            local: Some(Local {
+                cancelled,
+                _lease: lease.map(Arc::new),
+                runtime,
+                clock_sink: Mutex::new(None),
+                recording_directory,
+                network: tokio::sync::Mutex::new(network),
+                selected: Mutex::new(RobotId::FIRST),
+                controller: Mutex::new(None),
+            }),
         }));
         // Initial players have fixed, distinct identities and a frozen shared clock.
         // Allocate network endpoints serially, then warm their independent stacks
@@ -114,7 +290,7 @@ impl Team {
             (TeamId::Opponents, configuration.opponent_count),
         ] {
             for index in 0..count {
-                let connection = Arc::new(team.0.network.lock().await.add_robot(side).await?);
+                let connection = Arc::new(team.local().network.lock().await.add_robot(side).await?);
                 initial.push((
                     RobotId {
                         team: side,
@@ -130,7 +306,7 @@ impl Team {
                 .into_iter()
                 .map(|(id, pose, connection)| {
                     let team = &team;
-                    scope.spawn(move || {
+                    let worker = scope.spawn(move || {
                         let result = team
                             .runtime()
                             .block_on(team.add_connected(id, pose, connection));
@@ -138,28 +314,32 @@ impl Team {
                             team.cancel();
                         }
                         result
-                    })
+                    });
+                    (id, worker)
                 })
                 .collect();
             // Join every initializer before releasing the team or its recorder owners.
-            let results: Vec<_> = workers.into_iter().map(|worker| worker.join()).collect();
-            for result in results {
-                result.map_err(|_| eyre!("Robot initialization panicked"))??;
-            }
-            Ok(())
+            check_initial_players(workers.into_iter().map(|(id, worker)| {
+                let result = worker
+                    .join()
+                    .unwrap_or_else(|_| Err(eyre!("Initializer panicked")));
+                (id, result)
+            }))
         })?;
         for member in team.0.members.lock().unwrap().values_mut() {
-            if member.io.away() != member.id.team.default_away() {
+            if member.away() != member.id.team.default_away() {
                 member.pose = on_field_side(member.pose, true);
             }
         }
         if physical_controller {
             let controller =
                 crate::controller::Controller::new(&configuration, team.members()).await?;
-            *team.0.controller.lock().unwrap() = Some(controller);
+            *team.local().controller.lock().unwrap() = Some(controller);
         }
         Ok(team)
     }
+}
+impl Team {
     pub fn referee(&self) -> Option<&crate::autoref::AutoRef> {
         self.0.referee.as_ref()
     }
@@ -167,41 +347,53 @@ impl Team {
         if let Some(error) = self.referee().and_then(|r| r.poll()) {
             return Some(error);
         }
-        self.0
-            .controller
-            .lock()
-            .unwrap()
-            .as_mut()
-            .and_then(|controller| controller.poll())
+        #[cfg(feature = "local")]
+        if let Some(local) = &self.0.local {
+            return local
+                .controller
+                .lock()
+                .unwrap()
+                .as_mut()
+                .and_then(|controller| controller.poll());
+        }
+        None
     }
     pub fn now(&self) -> ros_z::time::Time {
         self.0.clock.now()
     }
-    pub fn advance(&self, period: std::time::Duration) -> Result<()> {
-        // Serialize joining a new robot with the clock update, so it cannot
-        // miss a tick between finishing its private startup and being inserted.
-        let members = self.0.members.lock().unwrap();
-        let time = self.0.clock.advance(period)?;
-        for member in members.values() {
-            member.io.synchronize_time(time)?;
+    pub fn advance(&self, period: std::time::Duration) -> color_eyre::Result<()> {
+        #[cfg(feature = "local")]
+        if let Some(local) = &self.0.local {
+            // Serialize dynamic joins with the clock update.
+            let members = self.0.members.lock().unwrap();
+            let time = self.0.clock.advance(period)?;
+            for member in members.values() {
+                member.local().synchronize_time(time)?;
+            }
+            drop(members);
+            if let Some(sink) = local.clock_sink.lock().unwrap().as_ref() {
+                sink(time.as_nanos());
+            }
+            return Ok(());
         }
-        drop(members);
-        if let Some(sink) = self.0.clock_sink.lock().unwrap().as_ref() {
-            sink(self.now().as_nanos());
-        }
+        // Network players have already acknowledged the exact target time.
+        self.0.clock.advance(period)?;
         Ok(())
     }
-    pub(crate) fn set_clock_sink(&self, sink: Arc<dyn Fn(i64) + Send + Sync>) {
+    #[cfg(feature = "local")]
+    pub(crate) fn set_clock_sink(&self, sink: ClockSink) {
         sink(self.now().as_nanos());
-        *self.0.clock_sink.lock().unwrap() = Some(sink);
+        *self.local().clock_sink.lock().unwrap() = Some(sink);
     }
+    #[cfg(feature = "local")]
     pub fn cancel(&self) {
-        self.0
+        self.local()
             .cancelled
             .store(true, std::sync::atomic::Ordering::Release);
     }
+    #[cfg(feature = "local")]
     pub fn runtime(&self) -> &Handle {
-        &self.0.runtime
+        &self.local().runtime
     }
     pub fn configuration(&self) -> &Configuration {
         &self.0.configuration
@@ -209,20 +401,22 @@ impl Team {
     pub fn members(&self) -> Vec<Member> {
         self.0.members.lock().unwrap().values().cloned().collect()
     }
+    #[cfg(feature = "local")]
     pub fn selected(&self) -> Option<Member> {
         self.0
             .members
             .lock()
             .unwrap()
-            .get(&*self.0.selected.lock().unwrap())
+            .get(&*self.local().selected.lock().unwrap())
             .cloned()
     }
+    #[cfg(feature = "local")]
     pub fn select(&self, id: Option<RobotId>) {
-        if let Some(controller) = self.0.controller.lock().unwrap().as_ref() {
+        if let Some(controller) = self.local().controller.lock().unwrap().as_ref() {
             controller.select(id);
         }
         if let Some(id) = id.filter(|id| self.0.members.lock().unwrap().contains_key(id)) {
-            *self.0.selected.lock().unwrap() = id;
+            *self.local().selected.lock().unwrap() = id;
         }
     }
     pub fn away(&self, side: TeamId) -> bool {
@@ -230,20 +424,24 @@ impl Team {
         members
             .iter()
             .find(|member| member.id.team == side)
-            .map(|member| member.io.away())
-            .or_else(|| members.first().map(|member| !member.io.away()))
+            .map(|member| member.away())
+            .or_else(|| members.first().map(|member| !member.away()))
             .unwrap_or(side.default_away())
     }
     pub fn bind(&self, id: RobotId, entity: Entity) {
         self.0.members.lock().unwrap().get_mut(&id).unwrap().entity = Some(entity);
     }
+    #[cfg(feature = "local")]
     pub async fn add(&self, side: TeamId, pose: Transform) -> Result<RobotId> {
         ensure!(
-            !self.0.cancelled.load(std::sync::atomic::Ordering::Acquire),
+            !self
+                .local()
+                .cancelled
+                .load(std::sync::atomic::Ordering::Acquire),
             "Simulator stopped"
         );
         // Serializes allocation and startup, including dynamic additions.
-        let mut network = self.0.network.lock().await;
+        let mut network = self.local().network.lock().await;
         let number = (1..=5)
             .find(|number| {
                 !self.0.members.lock().unwrap().contains_key(&RobotId {
@@ -256,6 +454,7 @@ impl Team {
         let connection = Arc::new(network.add_robot(side).await?);
         self.add_connected(id, pose, connection).await
     }
+    #[cfg(feature = "local")]
     async fn add_connected(
         &self,
         id: RobotId,
@@ -274,9 +473,11 @@ impl Team {
         let io = Robotics::new_robot(
             configuration,
             RobotSettings {
-                lease: self.0._lease.clone(),
+                #[cfg(feature = "distributed")]
+                shared_ball: None,
+                lease: self.local()._lease.clone(),
                 recording_directory: crate::telemetry::robot_directory(
-                    &self.0.recording_directory,
+                    &self.local().recording_directory,
                     &robot_namespace(id),
                 ),
                 player,
@@ -287,82 +488,25 @@ impl Team {
             },
         )
         .await?;
-        crate::simulation::bootstrap(&io, &self.0.clock, &self.0.cancelled)?;
+        crate::simulation::bootstrap(&io, &self.0.clock, &self.local().cancelled)?;
         let member = Member {
             id,
-            io,
+            endpoint: Endpoint::Local {
+                io,
+                _network: connection,
+            },
             entity: None,
             pose,
-            _network: connection,
         };
-        if let Some(controller) = self.0.controller.lock().unwrap().as_ref() {
+        if let Some(controller) = self.local().controller.lock().unwrap().as_ref() {
             controller.add(member.clone());
         }
         let mut members = self.0.members.lock().unwrap();
-        member.io.synchronize_time(self.now())?;
+        member.local().synchronize_time(self.now())?;
         members.insert(id, member);
         Ok(id)
     }
 }
-/// A team keeps its wire identity separate from its readable transport namespace.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum TeamId {
-    #[default]
-    Hulks,
-    Opponents,
-}
-impl TeamId {
-    pub const ALL: [Self; 2] = [Self::Hulks, Self::Opponents];
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Hulks => "hulks",
-            Self::Opponents => "opponents",
-        }
-    }
-    pub fn wire_number(self) -> u8 {
-        match self {
-            Self::Hulks => 24,
-            Self::Opponents => 5,
-        }
-    }
-    pub fn default_away(self) -> bool {
-        self == Self::Opponents
-    }
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RobotId {
-    pub team: TeamId,
-    pub number: u8,
-}
-impl RobotId {
-    pub const FIRST: Self = Self {
-        team: TeamId::Hulks,
-        number: 1,
-    };
-}
-impl std::fmt::Display for RobotId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}/{}", self.team.name(), self.number)
-    }
-}
-pub fn robot_namespace(id: RobotId) -> String {
-    format!("/{id}")
-}
-pub fn robot_id(namespace: &str) -> Option<RobotId> {
-    let (team, number) = namespace.trim_start_matches('/').split_once('/')?;
-    let team = TeamId::ALL
-        .into_iter()
-        .find(|candidate| candidate.name() == team)?;
-    let number = number
-        .parse::<u8>()
-        .ok()
-        .filter(|number| (1..=5).contains(number))?;
-    Some(RobotId { team, number })
-}
-pub fn transport_scope(id: RobotId) -> String {
-    format!("{}{}", crate::ZENOH_NAMESPACE, robot_namespace(id))
-}
-
 pub(crate) fn spawn_pose(field: &types::field_dimensions::FieldDimensions, index: u8) -> Transform {
     let side = if index.is_multiple_of(2) { 1.0 } else { -1.0 };
     Transform::from_xyz(
@@ -402,6 +546,31 @@ pub(crate) fn vacant_spawn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "local")]
+    #[test]
+    fn cancelled_teammate_does_not_hide_the_failed_player() {
+        let opponent = RobotId {
+            team: TeamId::Opponents,
+            number: 2,
+        };
+        let error = check_initial_players([
+            (RobotId::FIRST, Err(eyre!("Robot startup cancelled"))),
+            (opponent, Err(eyre!("Emergency stop during robot warm-up"))),
+        ])
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("hulks/1: Robot startup cancelled"),
+            "{message}"
+        );
+        assert!(message.contains("opponents/2"), "{message}");
+        assert!(
+            message.contains("Emergency stop during robot warm-up"),
+            "{message}"
+        );
+    }
+
     #[test]
     fn initial_and_dynamic_slots_stay_in_own_half_and_avoid_occupied_positions() {
         let field = crate::FieldConfiguration::load(
@@ -426,7 +595,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "local"))]
 mod runtime_tests {
     use super::*;
     use crate::{
@@ -480,7 +649,7 @@ mod runtime_tests {
             let mut readers = tokio::task::JoinSet::new();
             let mut publishers = Vec::new();
             for member in members {
-                let node = member.io.node();
+                let node = member.local().node();
                 let subscriber = node
                     .subscriber::<TimeWrapper<IncomingMessage>>("filtered_message")
                     .build()
@@ -560,7 +729,7 @@ mod runtime_tests {
         let observations = runtime.block_on(async {
             let mut observations = Vec::new();
             for member in &members {
-                let node = member.io.node();
+                let node = member.local().node();
                 let filtered = node.subscriber::<types::filtered_game_controller_state::FilteredGameControllerState>("filtered_game_controller_state").cache(1).build().await.unwrap();
                 let raw = node.subscriber::<Option<types::game_controller_state::GameControllerState>>("game_controller_state").cache(1).build().await.unwrap();
                 observations.push((filtered,raw));
@@ -599,7 +768,7 @@ mod runtime_tests {
             if let Some(side) = penalized {
                 wait(worker, || {
                     members.iter().all(|member| {
-                        member.io.primary.get_latest().is_some_and(|state| {
+                        member.local().primary.get_latest().is_some_and(|state| {
                             (*state == types::primary_state::PrimaryState::Penalized)
                                 == (member.id.team == side && member.id.number == 3)
                         })
@@ -632,7 +801,7 @@ mod runtime_tests {
             })
         });
         for member in &members {
-            member.io.whistle();
+            member.local().whistle();
         }
         wait(worker, || {
             observations.iter().all(|(state, _)| {
@@ -661,7 +830,7 @@ mod runtime_tests {
                         .filter(|member| member.id.team == side)
                         .any(|member| {
                             matches!(
-                                member.io.active_motion(),
+                                member.local().active_motion(),
                                 types::motion_command::MotionCommand::Walk { .. }
                                     | types::motion_command::MotionCommand::WalkWithVelocity { .. }
                             )
@@ -741,7 +910,7 @@ mod runtime_tests {
             .block_on(Team::new(runtime.handle().clone(), configuration))
             .unwrap();
         for member in team.members() {
-            let control = member.io.actuator_control();
+            let control = member.local().actuator_control();
             assert_eq!(
                 control.mode,
                 booster::RobotMode::Custom,
@@ -763,8 +932,8 @@ mod runtime_tests {
         app.add_plugins((MinimalPlugins, MujocoWorldPlugin));
         if std::env::var_os("HSL_EXCHANGE").is_some() {
             let member = &team.members()[0];
-            let parameters = member.io.parameters.snapshot().typed().ball.clone();
-            let radius = f64::from(member.io.field_dimensions.ball_radius);
+            let parameters = member.local().parameters.snapshot().typed().ball.clone();
+            let radius = f64::from(member.local().field_dimensions.ball_radius);
             app.world_mut().spawn((
                 MjcfObject::from_factory(
                     move || crate::scene::ball::ball_spec(radius, &parameters),
@@ -811,7 +980,7 @@ mod runtime_tests {
                         .collect::<Vec<_>>()
                 };
                 let pose = vacant_spawn(
-                    &team.members()[0].io.field_dimensions,
+                    &team.members()[0].local().field_dimensions,
                     &occupied,
                     team.away(side),
                 )
@@ -853,15 +1022,15 @@ mod runtime_tests {
             .iter()
             .map(|member| {
                 if let Some(enabled) = mcap_enabled {
-                    assert_eq!(member.io.mcap_enabled(), enabled, "{}", member.id);
+                    assert_eq!(member.local().mcap_enabled(), enabled, "{}", member.id);
                 }
-                member.io.recording_status().unwrap().0.to_owned()
+                member.local().recording_status().unwrap().0.to_owned()
             })
             .collect();
         let ids = runtime.block_on(async {
             let mut ids = Vec::new();
             for member in &members {
-                let node = member.io.node();
+                let node = member.local().node();
                 let player = node
                     .subscriber::<hsl_network_messages::PlayerNumber>("player_number")
                     .qos(QosProfile {
@@ -885,7 +1054,7 @@ mod runtime_tests {
         assert_eq!(ids, expected);
         for member in &members {
             assert_eq!(robot_id(&robot_namespace(member.id)), Some(member.id));
-            assert_eq!(member.pose.translation.x > 0.0, member.io.away());
+            assert_eq!(member.pose.translation.x > 0.0, member.away());
         }
         validate_team_channels(&runtime, &members);
         if let Ok(exchange) = std::env::var("HSL_EXCHANGE") {
@@ -898,15 +1067,15 @@ mod runtime_tests {
             );
         } else {
             for member in &members {
-                assert_eq!(member.io.now(), team.now());
+                assert_eq!(member.local().now(), team.now());
                 assert_eq!(
-                    *member.io.primary.get_latest().unwrap(),
+                    *member.local().primary.get_latest().unwrap(),
                     types::primary_state::PrimaryState::Initial,
                     "player {}: {}",
                     member.id,
-                    member.io.status()
+                    member.local().status()
                 );
-                assert_eq!(member.io.field_dimensions.length, 8.95);
+                assert_eq!(member.local().field_dimensions.length, 8.95);
             }
             if profile.localization() {
                 let estimates = runtime.block_on(async {
@@ -914,7 +1083,7 @@ mod runtime_tests {
                     for member in &members {
                         caches.push((
                             member
-                                .io
+                                .local()
                                 .node()
                                 .subscriber::<types::localization::LocalizationEstimate>(
                                     "localization/estimate",
@@ -924,7 +1093,7 @@ mod runtime_tests {
                                 .await
                                 .unwrap(),
                             member
-                                .io
+                                .local()
                                 .node()
                                 .subscriber::<linear_algebra::Isometry2<
                                     coordinate_systems::Ground,
@@ -985,33 +1154,33 @@ mod runtime_tests {
                 team.now().duration_since(standing_since) >= Duration::from_secs(2)
             });
             members[0]
-                .io
+                .local()
                 .button_event(0, booster::ButtonEventType::PressDown)
                 .unwrap();
             members[0]
-                .io
+                .local()
                 .button_event(0, booster::ButtonEventType::PressUp)
                 .unwrap();
             physics.lock().mode = SimulationMode::Running;
             wait(&mut worker, || {
                 members[0]
-                    .io
+                    .local()
                     .primary
                     .get_latest()
                     .is_some_and(|state| *state == types::primary_state::PrimaryState::Damping)
                     && team.now().duration_since(time) >= Duration::from_secs(1)
             });
             assert_eq!(
-                *members[0].io.primary.get_latest().unwrap(),
+                *members[0].local().primary.get_latest().unwrap(),
                 types::primary_state::PrimaryState::Damping
             );
             for member in &members[1..] {
                 assert_eq!(
-                    *member.io.primary.get_latest().unwrap(),
+                    *member.local().primary.get_latest().unwrap(),
                     types::primary_state::PrimaryState::Initial,
                     "player {}: {}",
                     member.id,
-                    member.io.status()
+                    member.local().status()
                 );
             }
         }
@@ -1021,7 +1190,7 @@ mod runtime_tests {
         thread::sleep(Duration::from_millis(150));
         assert_eq!(team.now(), paused);
         for member in &members {
-            assert_eq!(member.io.now(), paused);
+            assert_eq!(member.local().now(), paused);
         }
         drop(worker);
         drop(members);

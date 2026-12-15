@@ -372,6 +372,19 @@ pub(super) fn update(
         *transform = transform_from_isometry(robot_to_display * link_to_robot);
     }
 }
+/// The simulator and 3D Map use the same embedded K1 meshes. Ray casting in
+/// the simulator also needs a CPU copy after Bevy uploads the vertex buffers.
+#[cfg(feature = "remote-simulator")]
+pub(in crate::panels) fn pickable_robot_mesh(filename: &str) -> Result<Mesh, String> {
+    let descriptor = LINK_DESCRIPTORS
+        .iter()
+        .find(|descriptor| Some(descriptor.name) == filename.strip_suffix(".STL"))
+        .ok_or_else(|| format!("No embedded K1 mesh for {filename}"))?;
+    let mut mesh = load_binary_stl(descriptor.mesh)?;
+    mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
+    Ok(mesh)
+}
+
 fn load_binary_stl(bytes: &[u8]) -> Result<Mesh, String> {
     if bytes.len() < 84 {
         return Err("file is too short to be a binary STL".to_string());

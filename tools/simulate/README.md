@@ -1,5 +1,11 @@
 # Simulator in Twix
 
+To keep physics and robot compute off your laptop, follow the
+[trusted-LAN setup](distributed/README.md). It covers the headless server,
+separately installed workers and replacing one player from a local checkout.
+Use the [remote Twix guide](../twix/REMOTE_SIMULATOR.md) to attach and inspect
+a running match. The rest of this page describes local operation.
+
 The Simulator panel runs one to five K1 robots per team with independent real motion, inference, fall detection, behavior and HSL message nodes.
 MuJoCo supplies physics and simulated sensor inputs.
 The panel reuses `egui_bevy::BevyWidget`, as the legacy simulator did.

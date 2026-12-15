@@ -42,7 +42,7 @@ impl TwixLayout {
         }
     }
 
-    #[cfg(feature = "simulator")]
+    #[cfg(any(feature = "simulator", feature = "remote-simulator"))]
     pub fn reconnect(&mut self, backend: &Arc<RobotBackend>, context: &Context) {
         let renderer = context.data(|data| data.get_temp(eframe::egui::Id::unique("render_state")));
         for (_, tile) in self.tree.tiles.iter_mut() {
@@ -62,6 +62,52 @@ impl TwixLayout {
                 }
             }
         }
+    }
+
+    #[cfg(feature = "remote-simulator")]
+    pub fn detach_match(&mut self) {
+        for (_, tile) in self.tree.tiles.iter_mut() {
+            if let egui_tiles::Tile::Pane(SelectablePanel::SimulatorPanel(panel)) = tile {
+                panel.detach();
+            }
+        }
+    }
+
+    /// Only explicit attachment brings up the viewer. Restoring a saved panel
+    /// without an attachment must leave it idle.
+    #[cfg(feature = "remote-simulator")]
+    pub fn show_match(&mut self, backend: &Arc<RobotBackend>, context: &Context) {
+        let existing = self.tree.tiles.iter().find_map(|(id, tile)| {
+            matches!(
+                tile,
+                egui_tiles::Tile::Pane(SelectablePanel::SimulatorPanel(_))
+            )
+            .then_some(*id)
+        });
+        if let Some(id) = existing {
+            self.tree.make_active(|tile, _| tile == id);
+            self.focused = Some(id);
+            self.tab_to_reveal = Some(id);
+        } else if let Some(root) = self.tree.root {
+            let tabs = if matches!(
+                self.tree.tiles.get(root),
+                Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(_)))
+            ) {
+                root
+            } else {
+                let tabs = self.tree.tiles.insert_tab_tile(vec![root]);
+                self.tree.root = Some(tabs);
+                tabs
+            };
+            let preset = include_str!("../../presets/Simulator.json");
+            let result = persistence::LoadedLayout::parse(preset).and_then(|preset| {
+                self.insert_layout(tabs, preset, "Simulator".into(), backend, context)
+            });
+            if let Err(error) = result {
+                self.preset_ui.error = Some(format!("Opening simulator preset failed. {error:#}"));
+            }
+        }
+        self.activate(context);
     }
 
     pub fn dialog_open(&self) -> bool {
@@ -96,6 +142,17 @@ impl TwixLayout {
             requests: Vec::new(),
         };
         self.tree.ui(&mut behavior, ui);
+        #[cfg(feature = "remote-simulator")]
+        {
+            let active = self.tree.active_tiles();
+            for (id, tile) in self.tree.tiles.iter_mut() {
+                if !active.contains(id)
+                    && let egui_tiles::Tile::Pane(SelectablePanel::SimulatorPanel(panel)) = tile
+                {
+                    panel.on_hidden();
+                }
+            }
+        }
         let dragging_tile = self.tree.dragged_id(ui.ctx()).is_some();
         if behavior.dropped {
             self.tree.gc(&mut behavior);

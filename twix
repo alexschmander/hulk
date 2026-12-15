@@ -2,6 +2,15 @@
 
 THIS_DIRECTORY="$(dirname "$(readlink -f "$0")")"
 
+# A remote viewer does not build the local robot stack or link MuJoCo.
+for argument in "$@"; do
+    case "$argument" in
+        --connect-simulator|--connect-simulator=*)
+            exec cargo run --locked --manifest-path="${THIS_DIRECTORY}/tools/twix/Cargo.toml" --features remote-simulator -- "$@"
+            ;;
+    esac
+done
+
 export MUJOCO_DOWNLOAD_DIR="${MUJOCO_DOWNLOAD_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mujoco-rs}"
 
-exec cargo run --locked --manifest-path="${THIS_DIRECTORY}/tools/twix/Cargo.toml" --features simulator -- "$@"
+exec cargo run --locked --manifest-path="${THIS_DIRECTORY}/tools/twix/Cargo.toml" --features simulator,remote-simulator -- "$@"

@@ -31,7 +31,7 @@ impl Probe {
 }
 pub(crate) struct Readiness {
     required: Vec<Probe>,
-    pose: Option<Probe>,
+    pose: Option<ros_z::cache::Cache<types::localization::LocalizationEstimate>>,
 }
 impl Readiness {
     pub async fn new(node: &Node, profile: Profile) -> Result<Self> {
@@ -96,12 +96,10 @@ impl Readiness {
                 .await?,
             );
             Some(
-                Probe::new::<types::localization::LocalizationEstimate>(
-                    node,
-                    "localization/estimate",
-                    |estimate| estimate.robot_to_field.is_some(),
-                )
-                .await?,
+                node.subscriber("localization/estimate")
+                    .cache(1)
+                    .build()
+                    .await?,
             )
         } else {
             None
@@ -111,6 +109,21 @@ impl Readiness {
     pub fn ready(&self, now: Time) -> bool {
         self.required.iter().all(|probe| (probe.ready)(now))
     }
+    pub fn localized(&self, now: Time) -> Option<bool> {
+        self.pose.as_ref().map(|pose| {
+            pose.get_latest_with_stamp()
+                .is_some_and(|(stamp, estimate)| {
+                    now.duration_since(stamp) < Duration::from_secs(2)
+                        && estimate.robot_to_field.is_some()
+                })
+        })
+    }
+
+    #[cfg(feature = "distributed")]
+    pub fn estimate(&self) -> Option<std::sync::Arc<types::localization::LocalizationEstimate>> {
+        self.pose.as_ref()?.get_latest()
+    }
+
     pub fn status(&self, now: Time) -> String {
         let missing: Vec<_> = self
             .required
@@ -121,7 +134,7 @@ impl Readiness {
         if !missing.is_empty() {
             return format!("Waiting for {}", missing.join(", "));
         }
-        if self.pose.as_ref().is_some_and(|pose| !(pose.ready)(now)) {
+        if self.localized(now) == Some(false) {
             return "Localization acquiring".into();
         }
         if self.pose.is_some() {

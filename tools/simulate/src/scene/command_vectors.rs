@@ -166,7 +166,7 @@ fn update(
     let Some(robot) = member.entity else {
         return;
     };
-    let io = &member.io;
+    let io = member.local();
     let world = physics.view();
     let arrows = world
         .motion_pose(robot)

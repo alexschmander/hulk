@@ -1,175 +1,47 @@
 use bevy::prelude::*;
 use mujoco_rs::prelude::{MjSpec, MjtGeom, SpecItem};
+use simulator_protocol::scene::goal::{GoalDimensions, GoalShape, goal_primitives};
 use types::field_dimensions::FieldDimensions;
 
-use super::visual::ObjectVisualAssets;
-use crate::{
-    bevy_mujoco::{MjcfObject, MujocoBody, from_mujoco},
-    parameters::CurrentSimulatorParameters,
-};
+use crate::bevy_mujoco::MjcfObject;
+#[cfg(test)]
+use crate::bevy_mujoco::from_mujoco;
 
+#[cfg(feature = "local")]
+mod visual;
+#[cfg(feature = "local")]
+pub(crate) use visual::{GoalAssets, spawn, update_goal_dimensions};
+
+#[cfg(test)]
 pub(crate) const GOAL_HEIGHT: f64 = 1.6;
-const SUPPORT_RADIUS: f64 = 0.01;
-const NET_RADIUS: f64 = 0.001;
-
-const IDENTITY: [f64; 4] = [1.0, 0.0, 0.0, 0.0];
-const ALONG_X: [f64; 4] = [
-    std::f64::consts::FRAC_1_SQRT_2,
-    0.0,
-    std::f64::consts::FRAC_1_SQRT_2,
-    0.0,
-];
-const ALONG_Y: [f64; 4] = [
-    std::f64::consts::FRAC_1_SQRT_2,
-    std::f64::consts::FRAC_1_SQRT_2,
-    0.0,
-    0.0,
-];
 
 #[derive(Component)]
 pub struct Goal;
 
-#[derive(Component)]
-pub(super) struct GoalPartIndex(usize);
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct GoalDimensions {
-    inner_width: f64,
-    post_diameter: f64,
-    depth: f64,
-    height: f64,
-}
-
-impl From<&FieldDimensions> for GoalDimensions {
-    fn from(dimensions: &FieldDimensions) -> Self {
-        Self {
-            inner_width: dimensions.goal_inner_width as f64,
-            post_diameter: dimensions.goal_post_diameter as f64,
-            depth: dimensions.goal_depth as f64,
-            height: GOAL_HEIGHT,
-        }
+pub(crate) fn dimensions(field: &FieldDimensions, height: f32) -> GoalDimensions {
+    GoalDimensions {
+        inner_width: f64::from(field.goal_inner_width),
+        post_diameter: f64::from(field.goal_post_diameter),
+        depth: f64::from(field.goal_depth),
+        height: f64::from(height),
     }
 }
 
-#[derive(Clone, Copy)]
-struct GoalPrimitive {
-    kind: MjtGeom,
-    radius: f64,
-    half_length: f64,
-    position: [f64; 3],
-    rotation: [f64; 4],
-    collides: bool,
+pub(crate) fn transforms(dimensions: &FieldDimensions) -> [Transform; 2] {
+    let half_length = dimensions.length / 2.0;
+    [
+        Transform::from_xyz(-half_length, 0.0, 0.0),
+        Transform::from_xyz(half_length, 0.0, 0.0)
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::PI)),
+    ]
 }
 
-struct GoalPart {
-    mesh: Handle<Mesh>,
-    solid: Handle<StandardMaterial>,
-    transform: Transform,
+pub(crate) fn object(field: &FieldDimensions, height: f32) -> MjcfObject {
+    object_from_dimensions(dimensions(field, height))
 }
 
-pub struct GoalAssets {
-    parts: Vec<GoalPart>,
-    dimensions: GoalDimensions,
-}
-
-impl GoalAssets {
-    pub fn load(world: &mut World) -> Self {
-        let mut dimensions = GoalDimensions::from(
-            &world
-                .resource::<CurrentSimulatorParameters>()
-                .field_dimensions,
-        );
-        dimensions.height = f64::from(world.resource::<CurrentSimulatorParameters>().goal_height);
-        let solid = world
-            .resource_mut::<Assets<StandardMaterial>>()
-            .add(StandardMaterial {
-                base_color: Color::WHITE,
-                perceptual_roughness: 0.8,
-                ..default()
-            });
-        let mut parts = Vec::with_capacity(70);
-        for primitive in goal_primitives(dimensions) {
-            let mesh = world
-                .resource_mut::<Assets<Mesh>>()
-                .add(mesh_from_primitive(primitive));
-            parts.push(GoalPart {
-                mesh,
-                solid: solid.clone(),
-                transform: from_mujoco(primitive.position, primitive.rotation),
-            });
-        }
-
-        Self { parts, dimensions }
-    }
-
-    fn mjcf_object(&self) -> MjcfObject {
-        let dimensions = self.dimensions;
-        MjcfObject::from_factory(move || goal_spec(dimensions), "goal")
-            .with_mocap_body("goal")
-            .grounded()
-            .reapply_pose_on_change()
-    }
-
-    fn update_dimensions(&mut self, dimensions: GoalDimensions, meshes: &mut Assets<Mesh>) {
-        let primitives = goal_primitives(dimensions);
-        assert_eq!(self.parts.len(), primitives.len());
-        for (part, primitive) in self.parts.iter_mut().zip(primitives) {
-            meshes
-                .insert(part.mesh.id(), mesh_from_primitive(primitive))
-                .expect("goal mesh should exist");
-            part.transform = from_mujoco(primitive.position, primitive.rotation);
-        }
-        self.dimensions = dimensions;
-    }
-
-    fn insert_visual(&self, commands: &mut Commands, root: Entity) {
-        commands.entity(root).with_children(|parent| {
-            for (index, part) in self.parts.iter().enumerate() {
-                parent.spawn((
-                    GoalPartIndex(index),
-                    Mesh3d(part.mesh.clone()),
-                    MeshMaterial3d(part.solid.clone()),
-                    part.transform,
-                ));
-            }
-        });
-    }
-}
-
-pub fn spawn(commands: &mut Commands, assets: &GoalAssets, transform: Transform) -> Entity {
-    let mut goal = commands.spawn_empty();
-    let entity = goal.id();
-    goal.insert((
-        Goal,
-        assets.mjcf_object(),
-        MujocoBody::new(entity, "goal"),
-        transform,
-        Visibility::default(),
-    ));
-    assets.insert_visual(commands, entity);
-    entity
-}
-
-pub(super) fn update_goal_dimensions(
-    parameters: Res<CurrentSimulatorParameters>,
-    mut assets: ResMut<ObjectVisualAssets>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut goals: Query<&mut MjcfObject, (With<Goal>, Without<GoalPartIndex>)>,
-    mut visual_parts: Query<(&GoalPartIndex, &mut Transform), Without<Goal>>,
-) {
-    let mut dimensions = GoalDimensions::from(&parameters.field_dimensions);
-    dimensions.height = f64::from(parameters.goal_height);
-    if assets.goal.dimensions == dimensions {
-        return;
-    }
-
-    assets.goal.update_dimensions(dimensions, &mut meshes);
-    for (index, mut transform) in &mut visual_parts {
-        *transform = assets.goal.parts[index.0].transform;
-    }
-    for mut object in &mut goals {
-        *object = assets.goal.mjcf_object();
-    }
+fn object_from_dimensions(dimensions: GoalDimensions) -> MjcfObject {
+    MjcfObject::from_factory(move || goal_spec(dimensions), "goal").with_mocap_body("goal")
 }
 
 pub(crate) fn goal_spec(dimensions: GoalDimensions) -> Result<MjSpec, String> {
@@ -183,165 +55,19 @@ pub(crate) fn goal_spec(dimensions: GoalDimensions) -> Result<MjSpec, String> {
         let geom = body.add_geom();
         geom.set_name(&format!("part_{index}"))
             .map_err(|error| error.to_string())?;
-        geom.with_type(primitive.kind)
-            .with_size([primitive.radius, primitive.half_length, 0.0])
-            .with_pos(primitive.position)
-            .with_quat(primitive.rotation)
-            .with_rgba([1.0, 1.0, 1.0, 1.0]);
+        geom.with_type(match primitive.kind {
+            GoalShape::Cylinder => MjtGeom::mjGEOM_CYLINDER,
+            GoalShape::Capsule => MjtGeom::mjGEOM_CAPSULE,
+        })
+        .with_size([primitive.radius, primitive.half_length, 0.0])
+        .with_pos(primitive.position)
+        .with_quat(primitive.rotation)
+        .with_rgba([1.0, 1.0, 1.0, 1.0]);
         if !primitive.collides {
             geom.with_contype(0).with_conaffinity(0).with_density(0.0);
         }
     }
     Ok(spec)
-}
-
-fn goal_primitives(dimensions: GoalDimensions) -> Vec<GoalPrimitive> {
-    let half_span = (dimensions.inner_width + dimensions.post_diameter) / 2.0;
-    let post_radius = dimensions.post_diameter / 2.0;
-    let mut parts = Vec::with_capacity(70);
-    let mut add = |kind, radius, half_length, position, rotation, collides| {
-        parts.push(GoalPrimitive {
-            kind,
-            radius,
-            half_length,
-            position,
-            rotation,
-            collides,
-        });
-    };
-
-    for y in [-half_span, half_span] {
-        add(
-            MjtGeom::mjGEOM_CYLINDER,
-            SUPPORT_RADIUS,
-            dimensions.height / 2.0,
-            [-dimensions.depth, y, dimensions.height / 2.0],
-            IDENTITY,
-            true,
-        );
-    }
-    for z in [SUPPORT_RADIUS, dimensions.height] {
-        add(
-            MjtGeom::mjGEOM_CAPSULE,
-            SUPPORT_RADIUS,
-            half_span,
-            [-dimensions.depth, 0.0, z],
-            ALONG_Y,
-            true,
-        );
-    }
-    for y in [-half_span, half_span] {
-        for z in [SUPPORT_RADIUS, dimensions.height] {
-            add(
-                MjtGeom::mjGEOM_CYLINDER,
-                SUPPORT_RADIUS,
-                dimensions.depth / 2.0,
-                [-dimensions.depth / 2.0, y, z],
-                ALONG_X,
-                true,
-            );
-        }
-    }
-    for y in [-half_span, half_span] {
-        add(
-            MjtGeom::mjGEOM_CYLINDER,
-            post_radius,
-            dimensions.height / 2.0,
-            [0.0, y, dimensions.height / 2.0],
-            IDENTITY,
-            true,
-        );
-    }
-    add(
-        MjtGeom::mjGEOM_CAPSULE,
-        post_radius,
-        half_span,
-        [0.0, 0.0, dimensions.height],
-        ALONG_Y,
-        true,
-    );
-
-    for index in 1..=15 {
-        let y = -half_span + 2.0 * half_span * index as f64 / 16.0;
-        add(
-            MjtGeom::mjGEOM_CYLINDER,
-            NET_RADIUS,
-            dimensions.height / 2.0,
-            [-dimensions.depth, y, dimensions.height / 2.0],
-            IDENTITY,
-            false,
-        );
-    }
-    for index in 2..=7 {
-        let z = dimensions.height * index as f64 / 8.0;
-        add(
-            MjtGeom::mjGEOM_CYLINDER,
-            NET_RADIUS,
-            half_span,
-            [-dimensions.depth, 0.0, z],
-            ALONG_Y,
-            false,
-        );
-    }
-    for y in [-half_span, half_span] {
-        for index in 1..=4 {
-            let x = -dimensions.depth + dimensions.depth * index as f64 / 4.0;
-            add(
-                MjtGeom::mjGEOM_CYLINDER,
-                NET_RADIUS,
-                dimensions.height / 2.0,
-                [x, y, dimensions.height / 2.0],
-                IDENTITY,
-                false,
-            );
-        }
-        for index in 2..=7 {
-            let z = dimensions.height * index as f64 / 8.0;
-            add(
-                MjtGeom::mjGEOM_CYLINDER,
-                NET_RADIUS,
-                dimensions.depth / 2.0,
-                [-dimensions.depth / 2.0, y, z],
-                ALONG_X,
-                false,
-            );
-        }
-    }
-    for index in 1..=3 {
-        let x = -dimensions.depth + dimensions.depth * index as f64 / 4.0;
-        add(
-            MjtGeom::mjGEOM_CYLINDER,
-            NET_RADIUS,
-            half_span,
-            [x, 0.0, dimensions.height],
-            ALONG_Y,
-            false,
-        );
-    }
-    for index in 1..=15 {
-        let y = -half_span + 2.0 * half_span * index as f64 / 16.0;
-        add(
-            MjtGeom::mjGEOM_CYLINDER,
-            NET_RADIUS,
-            dimensions.depth / 2.0,
-            [-dimensions.depth / 2.0, y, dimensions.height],
-            ALONG_X,
-            false,
-        );
-    }
-
-    debug_assert_eq!(parts.len(), 70);
-    parts
-}
-
-fn mesh_from_primitive(primitive: GoalPrimitive) -> Mesh {
-    let radius = primitive.radius as f32;
-    let length = 2.0 * primitive.half_length as f32;
-    match primitive.kind {
-        MjtGeom::mjGEOM_CAPSULE => Capsule3d::new(radius, length).mesh().build(),
-        MjtGeom::mjGEOM_CYLINDER => Cylinder::new(radius, length).mesh().build(),
-        kind => panic!("unsupported goal geometry {kind:?}"),
-    }
 }
 
 #[cfg(test)]
@@ -350,7 +76,8 @@ mod tests {
 
     #[test]
     fn goal_primitives_use_radian_rotations() {
-        let mut spec = goal_spec(GoalDimensions::from(&FieldDimensions::SPL_2025)).unwrap();
+        let mut spec =
+            goal_spec(dimensions(&FieldDimensions::SPL_2025, GOAL_HEIGHT as f32)).unwrap();
         let model = spec.compile().unwrap();
         assert_eq!(model.geom_type().len(), 70);
 

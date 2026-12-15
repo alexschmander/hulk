@@ -83,7 +83,7 @@ pub(super) fn update_field_markings(
         .expect("field markings mesh handle should be valid");
 }
 
-fn field_markings_mesh(dimensions: &FieldDimensions) -> Mesh {
+pub(in crate::panels) fn field_markings_mesh(dimensions: &FieldDimensions) -> Mesh {
     let mut mesh = FieldMarkingMesh::default();
     let line_width = dimensions.line_width.max(0.001);
     let xy = |point: Point2<Field>| [point.x(), point.y()];

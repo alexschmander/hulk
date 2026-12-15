@@ -1,109 +1,35 @@
 //! Adapt upstream match state and referee decisions to simulator physics and transport.
 mod calls;
+#[cfg(feature = "local")]
 mod desk;
 mod engine;
 mod physics;
+#[cfg(feature = "distributed")]
+mod remote;
 mod stuck;
 #[cfg(test)]
 mod tests;
 pub(crate) mod transport;
 
-use crate::{RobotId, TeamId};
+use crate::Competition;
+#[cfg(test)]
+use crate::Division;
+#[cfg(all(test, feature = "local"))]
+use crate::RefereeMode;
+#[cfg(feature = "local")]
+use crate::RobotId;
+use crate::TeamId;
+#[cfg(feature = "local")]
 pub(crate) use calls::{name, short};
+#[cfg(feature = "local")]
 pub(crate) use desk::team_color;
 pub(crate) use engine::{Ball, Engine, Robot, Snapshot};
-use game_controller_core::types::Side;
-use serde::{Deserialize, Serialize};
+use game_controller_core::{
+    timer::{SignedDuration, Timer},
+    types::{Game, Phase, Side, State},
+};
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RefereeMode {
-    #[default]
-    External,
-    Automatic,
-}
-/// HSL division; field size is chosen separately because divisions share fields.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Division {
-    Small,
-    Middle,
-    Large,
-}
-impl Division {
-    pub const ALL: [Self; 3] = [Self::Small, Self::Middle, Self::Large];
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Small => "Small",
-            Self::Middle => "Middle",
-            Self::Large => "Large",
-        }
-    }
-}
-/// Upstream competition presets. Saved Advanced names stay unchanged.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Competition {
-    Small,
-    #[default]
-    Middle,
-    Large,
-    SmallFoundation,
-    MiddleFoundation,
-    LargeFoundation,
-}
-impl Competition {
-    pub fn new(division: Division, advanced: bool) -> Self {
-        match (division, advanced) {
-            (Division::Small, true) => Self::Small,
-            (Division::Middle, true) => Self::Middle,
-            (Division::Large, true) => Self::Large,
-            (Division::Small, false) => Self::SmallFoundation,
-            (Division::Middle, false) => Self::MiddleFoundation,
-            (Division::Large, false) => Self::LargeFoundation,
-        }
-    }
-    pub fn division(self) -> Division {
-        match self {
-            Self::Small | Self::SmallFoundation => Division::Small,
-            Self::Middle | Self::MiddleFoundation => Division::Middle,
-            Self::Large | Self::LargeFoundation => Division::Large,
-        }
-    }
-    pub fn advanced(self) -> bool {
-        matches!(self, Self::Small | Self::Middle | Self::Large)
-    }
-    pub fn label(self) -> String {
-        format!(
-            "{} {}",
-            self.division().label(),
-            if self.advanced() {
-                "Advanced"
-            } else {
-                "Foundation"
-            }
-        )
-    }
-    /// Players per team; the controller starts higher numbers as substitutes.
-    pub fn players(self) -> u8 {
-        match (self.division(), self.advanced()) {
-            (Division::Small, true) => 7,
-            (Division::Small, false) => 4,
-            (_, true) => 5,
-            (_, false) => 3,
-        }
-    }
-    fn yaml(self) -> &'static str {
-        match self {
-            Self::Small => include_str!("small_advanced.yaml"),
-            Self::Middle => include_str!("middle_advanced.yaml"),
-            Self::Large => include_str!("large_advanced.yaml"),
-            Self::SmallFoundation => include_str!("small_foundation.yaml"),
-            Self::MiddleFoundation => include_str!("middle_foundation.yaml"),
-            Self::LargeFoundation => include_str!("large_foundation.yaml"),
-        }
-    }
-}
 pub(crate) fn side(team: TeamId) -> Side {
     match team {
         TeamId::Hulks => Side::Home,
@@ -116,6 +42,27 @@ pub(crate) fn team(side: Side) -> TeamId {
         Side::Home => TeamId::Hulks,
         Side::Away => TeamId::Opponents,
     }
+}
+
+fn halftime(game: &Game) -> bool {
+    (game.phase == Phase::FirstHalf && game.state == State::Finished)
+        || (game.phase == Phase::SecondHalf
+            && game.state == State::Initial
+            && game.secondary_timer.get_remaining().is_positive())
+}
+
+fn clock(remaining: SignedDuration) -> String {
+    let seconds = remaining.whole_seconds();
+    format!(
+        "{}{}:{:02}",
+        if seconds < 0 { "−" } else { "" },
+        seconds.abs() / 60,
+        seconds.abs() % 60
+    )
+}
+
+fn timer_running(timer: &Timer) -> bool {
+    matches!(timer, Timer::Started { .. })
 }
 
 pub(crate) struct AutoRef {
@@ -143,6 +90,7 @@ impl AutoRef {
         self.transport
             .connect(destination, self.engine.clone(), clock);
     }
+    #[cfg(feature = "local")]
     pub(crate) fn command(&self, name: &str, arguments: &serde_json::Value) -> Result<(), String> {
         use calls::Call;
         let side = || match arguments["team"].as_str() {
@@ -211,10 +159,12 @@ impl AutoRef {
             .unwrap()
             .update(&mut self.engine.lock().unwrap(), world, members, dt)
     }
+    #[cfg(feature = "local")]
     pub fn match_strip(&self, ui: &mut eframe::egui::Ui, desk: &mut bool, compact: bool) {
         desk::match_strip(ui, &mut self.engine.lock().unwrap(), desk, compact);
     }
     /// Returns a player selected from the desk.
+    #[cfg(feature = "local")]
     pub fn desk(
         &self,
         ui: &mut eframe::egui::Ui,
@@ -224,21 +174,25 @@ impl AutoRef {
         desk::desk(ui, &mut self.engine.lock().unwrap(), robots, selected)
     }
     /// Penalty state and calls for the selected player in the panel header.
+    #[cfg(feature = "local")]
     pub fn player_calls(&self, ui: &mut eframe::egui::Ui, id: RobotId) {
         let mut engine = self.engine.lock().unwrap();
         desk::penalty_status(ui, engine.core.get_game(false), id);
         desk::penalty_menu(ui, &mut engine, id, false);
         desk::release_button(ui, &mut engine, id);
     }
+    #[cfg(feature = "local")]
     pub fn shortcut(&self, stop: bool, next: bool) {
         desk::shortcut(&mut self.engine.lock().unwrap(), stop, next);
     }
+    #[cfg(feature = "local")]
     pub fn toast(&self, ui: &eframe::egui::Ui, rect: eframe::egui::Rect) {
         desk::toast(ui, rect, &self.engine.lock().unwrap());
     }
 }
 
 /// Runtime catalog for the same calls accepted by the referee command adapter.
+#[cfg(feature = "local")]
 pub(crate) fn command_schemas() -> serde_json::Value {
     use serde_json::json;
     let mut schemas = serde_json::Map::new();
