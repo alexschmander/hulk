@@ -39,6 +39,12 @@ User presets are retained.
 Twix checks the local repository version at startup and warns when the running binary is older than the checked-out `tools/twix/Cargo.toml` version.
 Use `--repository-root <path>` to point that check at a different checkout.
 
+Use `./twix --simulator /hulks/1` for a local simulation. The launcher enables
+the optional Cargo feature and Twix creates an isolated connection. For an
+installed binary, build with `--features simulator` and pass `--simulator`
+at launch. See [simulator setup](../../tools/simulate/README.md#run) for
+MuJoCo, ONNX Runtime and model requirements.
+
 ## Workspaces and presets
 
 Workspaces are named groups in one shared docking layout.
@@ -87,6 +93,7 @@ Choose a panel from the **+** picker.
 | [Logs](#logs) | Follow structured messages and search the selected robot’s log history. |
 | Image | Display the latest raw camera frame from a `ros2::sensor_msgs::image::Image` topic, defaulting to `inputs/left_image`. |
 | Map | Display field or ground views with selectable layers for robot pose, balls, obstacles, and paths. |
+| [Simulator](../../tools/simulate/README.md) | Set up a match, control playback and edit the 3D scene in simulator mode. |
 | Parameter | Discover nodes with remote parameter services, display snapshots or selected paths as JSON, and write selected paths to active layers with revision checks. |
 | Audio | Display microphone spectra and a waterfall for the selected channel, defaulting to `audio_spectrums`. |
 | [Plot](#plot-panel) | Compare numeric topics or fields over time. |
