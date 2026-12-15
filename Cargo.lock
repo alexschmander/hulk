@@ -6372,6 +6372,7 @@ dependencies = [
  "clap",
  "color-eyre",
  "mcap",
+ "memmap2",
  "notify",
  "parking_lot",
  "ros-z",
