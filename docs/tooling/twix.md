@@ -84,12 +84,30 @@ Choose a panel from the **+** picker.
 | Panel | Purpose |
 | --- | --- |
 | Text | Display a topic's latest payload or a selected field as JSON. |
+| [Logs](#logs) | Follow structured messages and search the selected robot’s log history. |
 | Image | Display the latest raw camera frame from a `Nv12Image` or ROS `Image` topic, defaulting to `inputs/left_image`. |
 | Map | Display field or ground views with selectable layers for robot pose, balls, obstacles, and paths. |
 | Parameter | Discover nodes with remote parameter services, display snapshots or selected paths as JSON, and write selected paths to active layers with revision checks. |
 | Audio | Display microphone spectra and a waterfall for the selected channel, defaulting to `audio_spectrums`. |
 | [Plot](#plot-panel) | Compare numeric topics or fields over time. |
 | [Timeline](#mcap-timeline) | Seek and play back an MCAP recording. |
+
+## Logs
+
+The **Logs** panel reads the selected robot's current session in pages from
+`<namespace>/logs/history`, then follows new entries. Switching robots loads the
+new selection's history, including entries produced while you were watching
+another robot. Without a history service, Twix follows the bounded
+`<namespace>/logs` topic. MCAP replay uses the ordinary topic observer.
+
+Hover a row for timestamps and all structured fields. Search matches targets,
+messages and field names and values, ignoring case. Ctrl-click a severity to
+show only that level. Use **Targets** or the row context menu to hide noisy
+sources. **Group repeats** collapses consecutive entries with matching target,
+severity and message. Twix saves these filters and grouping with the layout.
+
+Scroll up to pause following new entries. **Jump to latest** resumes following.
+The copy button copies visible rows. Clearing the view leaves the archive intact.
 
 ## Topic and field selection
 
