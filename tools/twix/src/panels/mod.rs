@@ -15,3 +15,6 @@ pub use parameter::ParameterPanel;
 pub use plot::PlotPanel;
 pub use text::TextPanel;
 pub use timeline::TimelinePanel;
+
+mod logs;
+pub use logs::LogsPanel;

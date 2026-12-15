@@ -28,7 +28,38 @@ pub struct RobotBackend {
     live: Arc<Live>,
 }
 
+#[cfg(test)]
+pub(crate) fn scoped_test_context(router: Option<&str>, scope: &str) -> ContextBuilder {
+    let mut config = match router {
+        Some(endpoint) => ros_z::config::isolated_client_config(endpoint).unwrap(),
+        None => ros_z::config::loopback_router_config(),
+    };
+    config
+        .insert_json5("namespace", &serde_json::to_string(scope).unwrap())
+        .unwrap();
+    ContextBuilder::default().with_zenoh_config(config)
+}
+
 impl RobotBackend {
+    #[cfg(test)]
+    pub(crate) async fn new_scoped(
+        runtime_handle: Handle,
+        router: Option<String>,
+        namespace: String,
+        scope: Option<String>,
+    ) -> Result<Self> {
+        let mut config = match router {
+            Some(endpoint) => ros_z::config::isolated_client_config(&endpoint).unwrap(),
+            None => ros_z::config::isolated_config(),
+        };
+        if let Some(scope) = scope {
+            config
+                .insert_json5("namespace", &serde_json::to_string(&scope)?)
+                .unwrap();
+        }
+        Self::new(runtime_handle, namespace, config).await
+    }
+
     #[cfg(test)]
     pub(crate) async fn isolated_for_test(
         runtime_handle: Handle,
@@ -66,7 +97,6 @@ impl RobotBackend {
             backend: live.clone(),
             cursor: CursorHandle::new(Cursor::Live),
         };
-        observer.set_backend(connection.clone());
 
         Ok(Self {
             runtime_handle,
@@ -123,8 +153,12 @@ impl RobotBackend {
         });
     }
 
-    fn set_connection(&self, connection: Connection) {
-        self.observer.set_backend(connection.clone());
+    pub(crate) fn set_connection(&self, connection: Connection) {
+        if matches!(connection.cursor.position().cursor, Cursor::Live) {
+            self.observer.clear_backend();
+        } else {
+            self.observer.set_backend(connection.clone());
+        }
         let mut current = self.connection.lock().expect("connection mutex");
         *current = connection;
         self.connection_generation.fetch_add(1, Ordering::Relaxed);
@@ -166,6 +200,13 @@ impl RobotBackend {
         (
             self.connection_generation.load(Ordering::Relaxed),
             connection.cursor.position().revision,
+        )
+    }
+
+    pub fn is_replaying(&self) -> bool {
+        !matches!(
+            self.query_connection().cursor.position().cursor,
+            Cursor::Live
         )
     }
 
