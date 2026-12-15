@@ -65,6 +65,7 @@ fn spawn_robot(
 // Before joint control is acquired, each logical step is followed by at least
 // the same wall delay. This reserve covers the whole acquisition deadline.
 const STARTUP_STEP: Duration = Duration::from_millis(2);
+const BEHAVIOR_PERIOD: Duration = Duration::from_millis(20);
 pub(crate) const STARTUP_WARMUP: Duration = crate::buttons::STARTUP_TIMEOUT;
 
 /// Run the real Damping -> Prepare -> Initial control path against a held pose,
@@ -142,9 +143,16 @@ pub(crate) fn bootstrap(
                         && startup
                             .advance(io)
                             .map_err(|error| color_eyre::eyre::eyre!(error))?;
-                    let command_current = commands
-                        .latest_stamp()
-                        .is_some_and(|stamp| stamp >= current);
+                    // Motion can keep emitting fresh actuator packets from an old
+                    // behavior command. Give both loops time to catch up before
+                    // advancing the private clock by another policy cycle.
+                    let behavior_current = io
+                        .last_motion_command_time()
+                        .is_some_and(|stamp| current.duration_since(stamp) <= BEHAVIOR_PERIOD);
+                    let command_current = behavior_current
+                        && commands
+                            .latest_stamp()
+                            .is_some_and(|stamp| stamp >= current);
                     let target = clock.now();
                     if complete && command_current && current == target {
                         break;
@@ -153,7 +161,7 @@ pub(crate) fn bootstrap(
                         // After handover, catch up in policy-sized steps, keeping
                         // sensor and command ages below their production limits.
                         let period = if complete {
-                            Duration::from_millis(20)
+                            BEHAVIOR_PERIOD
                         } else {
                             STARTUP_STEP
                         };

@@ -643,6 +643,10 @@ impl RobotStack {
         })
     }
 
+    pub(crate) fn last_motion_command_time(&self) -> Option<Time> {
+        self.motion.latest_stamp()
+    }
+
     pub fn active_motion(&self) -> MotionCommand {
         self.motion
             .get_latest()
