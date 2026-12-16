@@ -53,6 +53,9 @@ struct Options {
     /// Single-use replacement ID issued at a paused match boundary.
     #[arg(long, requires = "robot")]
     replace: Option<String>,
+    /// Disable automatic L3 cache grouping. Keep the physics core reservation.
+    #[arg(long)]
+    no_cpu_grouping: bool,
     /// Allow non-loopback connections on a trusted LAN only.
     #[arg(long)]
     lan: bool,
@@ -85,12 +88,6 @@ pub fn run() -> Result<()> {
     ensure!(invite.version == VERSION, "Unsupported server version");
     Uuid::parse_str(&invite.session)?;
     let roster = invite.manifest.roster()?;
-    // Apply the shared-host hint before starting any robot threads. Each
-    // child of the host launcher resolves its own current server invitation.
-    if options.robot.is_some() {
-        crate::cpu_affinity::standalone_worker(invite.physics_core.as_ref());
-    }
-    let (runtime, cancelled) = launch::runtime(1)?;
     let Some(name) = options.robot.as_ref() else {
         let host = options.host.as_ref().unwrap();
         let assignments = invite
@@ -98,6 +95,7 @@ pub fn run() -> Result<()> {
             .placement
             .get(host)
             .ok_or_else(|| eyre!("No assignments for host {host}"))?;
+        let (_runtime, cancelled) = launch::runtime(1)?;
         return supervise(&options, assignments, &cancelled);
     };
     let id = robot_id(name).ok_or_else(|| eyre!("Invalid robot namespace {name}"))?;
@@ -109,6 +107,19 @@ pub fn run() -> Result<()> {
         options.replace.is_some() || &host == assigned,
         "Player {id} is reserved for {assigned}"
     );
+    // Each child applies placement before creating any runtime threads.
+    // Replacements can join from a different host than the original player.
+    let slot = if options.no_cpu_grouping || options.replace.is_some() {
+        None
+    } else {
+        let names = &invite.manifest.placement[assigned];
+        names
+            .iter()
+            .position(|name| robot_id(name) == Some(id))
+            .map(|index| (index, names.len()))
+    };
+    crate::cpu_affinity::standalone_worker(invite.physics_core.as_ref(), slot);
+    let (runtime, cancelled) = launch::runtime(1)?;
     let mut configuration = invite
         .manifest
         .configuration(options.parameter_root, options.model_directory)?;
@@ -358,6 +369,9 @@ fn supervise(options: &Options, assignments: &[String], cancelled: &AtomicBool) 
                 options.host.as_ref().unwrap(),
             ]);
             command.arg("--output").arg(&options.output);
+            if options.no_cpu_grouping {
+                command.arg("--no-cpu-grouping");
+            }
             if options.lan {
                 command.arg("--lan");
             }

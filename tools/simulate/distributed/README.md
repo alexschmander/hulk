@@ -42,6 +42,9 @@ To tune [MuJoCo threads](../README.md#mujoco-threads), set
 `HULK_SIMULATOR_MUJOCO_THREADS` on the server. It defaults to one. The remote
 viewer and robot workers do not run MuJoCo.
 
+Linux robot workers [group automatically by L3 cache](#optional-cpu-placement-on-one-host)
+on suitable hosts. Pass `--no-cpu-grouping` to `simulator-robot` to disable grouping.
+
 ## Try it on one host
 
 Run the following commands in separate terminals. The [small manifest](local.toml)
@@ -334,11 +337,34 @@ rejects any sampled field pose older than 250 ms.
 
 ### Optional CPU placement on one host
 
-On Linux, inspect `lscpu -e=CPU,CORE,CACHE` and your allowed CPU set first.
-The server reserves a core for physics when possible. Workers on the same
-boot exclude its hardware threads from their inherited set. Separate compute
-hosts keep their own CPUs. To try several groups on one machine, use one
-placement label per group. These example masks are specific to the
+The Linux server reserves a physical core when possible. Workers on the same
+kernel exclude that core and its SMT siblings. Workers on another host use
+their own CPU topology.
+
+By default, each distributed worker uses its position in the manifest's host
+list to share whole physical cores with one or two nearby players in the
+same L3 cache. Use one placement label per physical worker host for automatic
+grouping. This applies to both `--host` and direct `--robot` launches.
+
+Grouping requires at least four assigned players, at least eight available
+physical cores after the reservation, and at least three cores per two players
+on average. Each L3 must have at least two players. The groups require
+uniform SMT widths and L3 domains that differ by at most one available core.
+Missing topology, restricted CPU masks, reduced available parallelism, and
+paused replacement workers fall back to the usual worker scheduling.
+
+Grouping can improve throughput but can increase the wait for the slowest
+robot under uneven load. To let all workers share the available CPUs, pass
+`--no-cpu-grouping` to the host launcher or individual worker. This retains
+the physics reservation. Local `./twix --simulator` uses its existing scheduler.
+
+```sh
+simulator-robot --server sim.lan:7600 --lan --host compute_a --no-cpu-grouping
+```
+
+For manual placement, inspect `lscpu -e=CPU,CORE,CACHE` and your allowed CPU
+set first. Use one placement label per group and set its mask with `taskset`.
+These example masks are specific to the
 [measured 16-core host](../../../docs/tooling/distributed_simulator_results.md#native-twix-and-cpu-allocation)
 with CPUs 0 and 16 reserved for physics.
 

@@ -14,6 +14,28 @@ pub(crate) fn configure_child(_: &mut tokio::process::Command) {}
 #[cfg(all(not(target_os = "linux"), feature = "local"))]
 pub(crate) fn restore_child() {}
 
+#[cfg(all(target_os = "linux", feature = "distributed", feature = "robot"))]
+mod grouping;
+
+#[cfg(all(
+    target_os = "linux",
+    any(feature = "physics", all(feature = "distributed", feature = "robot"))
+))]
+fn cpus(text: &str) -> Option<Vec<usize>> {
+    use nix::sched::CpuSet;
+    let mut cpus = std::collections::BTreeSet::new();
+    for range in text.trim().split(',') {
+        let (start, end) = range.split_once('-').unwrap_or((range, range));
+        let start: usize = start.parse().ok()?;
+        let end: usize = end.parse().ok()?;
+        if start > end || end >= CpuSet::count() {
+            return None;
+        }
+        cpus.extend(start..=end);
+    }
+    Some(cpus.into_iter().collect())
+}
+
 /// One optional hint in the startup handshake. CPU numbers only have meaning
 /// on the same running kernel. A worker cannot infer the server's choice from
 /// its own affinity mask, even when both processes share the same machine.
@@ -63,7 +85,7 @@ mod reservation {
     }
 
     #[cfg(feature = "robot")]
-    pub(crate) fn standalone_worker(reserved: Option<&PhysicsCore>) {
+    pub(crate) fn standalone_worker(reserved: Option<&PhysicsCore>, slot: Option<(usize, usize)>) {
         use nix::{
             sched::{sched_getaffinity, sched_setaffinity},
             unistd::Pid,
@@ -71,11 +93,19 @@ mod reservation {
         #[cfg(feature = "physics")]
         super::linux::standalone();
         let current = Pid::from_raw(0);
-        if let Some(reserved) = reserved
-            && let Some(local) = boot()
-            && let Ok(mask) = sched_getaffinity(current)
-            && let Some(workers) = exclude(mask, &local, reserved)
+        let Ok(mask) = sched_getaffinity(current) else {
+            return;
+        };
+        let workers = reserved
+            .and_then(|core| exclude(mask, &boot()?, core))
+            .unwrap_or(mask);
+        let grouped = slot.and_then(|slot| super::grouping::select(mask, workers, slot));
+        if let Some(group) = grouped
+            && sched_setaffinity(current, &group).is_ok()
         {
+            return;
+        }
+        if workers != mask {
             let _ = sched_setaffinity(current, &workers);
         }
     }
@@ -113,10 +143,11 @@ pub(crate) fn physics_core() -> Option<PhysicsCore> {
     None
 }
 #[cfg(all(feature = "distributed", feature = "robot", not(target_os = "linux")))]
-pub(crate) fn standalone_worker(_: Option<&PhysicsCore>) {}
+pub(crate) fn standalone_worker(_: Option<&PhysicsCore>, _: Option<(usize, usize)>) {}
 
 #[cfg(all(target_os = "linux", feature = "physics"))]
 mod linux {
+    use super::cpus;
     use nix::{
         sched::{CpuSet, sched_getaffinity, sched_setaffinity},
         unistd::Pid,
@@ -132,20 +163,6 @@ mod linux {
         workers: CpuSet,
         #[cfg(feature = "distributed")]
         reserved: Vec<usize>,
-    }
-
-    fn cpus(text: &str) -> Option<Vec<usize>> {
-        let mut cpus = BTreeSet::new();
-        for range in text.trim().split(',') {
-            let (start, end) = range.split_once('-').unwrap_or((range, range));
-            let start: usize = start.parse().ok()?;
-            let end: usize = end.parse().ok()?;
-            if start > end || end >= CpuSet::count() {
-                return None;
-            }
-            cpus.extend(start..=end);
-        }
-        Some(cpus.into_iter().collect())
     }
 
     fn cache_size(cpu: usize) -> usize {
