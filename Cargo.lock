@@ -9937,7 +9937,6 @@ dependencies = [
  "kinematics_provider",
  "led_handler",
  "linear_algebra",
- "localization-2d",
  "localization-3d",
  "log",
  "low_state_bridge",

@@ -79,11 +79,11 @@ mod demand_tests {
             .declare_subscriber("rt/truth_demand/ground_truth/**")
             .await
             .unwrap();
-        matching(&body.kinematics.demand, true).await;
+        matching(&body.kinematics.demand(), true).await;
         matching(&body.camera.demand, true).await;
         assert_eq!(body.sensor_demand(), SensorDemand::ALL);
         drop(all);
-        matching(&body.kinematics.demand, false).await;
+        matching(&body.kinematics.demand(), false).await;
         matching(&body.camera.demand, false).await;
         matching(&body.camera_geometry.demand, false).await;
         assert_eq!(body.sensor_demand(), SensorDemand::default());
@@ -442,20 +442,24 @@ pub(crate) struct BodyReferences {
     camera_geometry: Reference<TimeWrapper<CameraGeometry>>,
     ground: Reference<TimeWrapper<Option<Isometry3<Ground, Robot>>>>,
     robot: Reference<TimeWrapper<Option<Isometry3<Robot, Ground>>>>,
-    kinematics: Reference<TimeWrapper<RobotKinematics>>,
+    kinematics: AnnouncedReference<TimeWrapper<RobotKinematics>>,
     support: Reference<TimeWrapper<Option<SupportFootState>>>,
     odometry: AnnouncedReference<Pose2<Odometry>>,
+    delta: AnnouncedReference<types::odometry::KinematicOdometryDelta>,
     odometry_origin: std::sync::Mutex<Option<nalgebra::Isometry2<f32>>>,
+    previous_grounded: std::sync::Mutex<Option<(Time, Pose2<Odometry>)>>,
 }
 impl BodyReferences {
     pub async fn new(node: &Node, profile: Profile) -> Result<Self> {
         Ok(Self {
             odometry_origin: std::sync::Mutex::new(None),
+            previous_grounded: std::sync::Mutex::new(None),
+            delta: AnnouncedReference::new(node, "odometry/kinematic_delta", profile).await?,
             camera: Reference::new(node, "camera_matrix", profile).await?,
             camera_geometry: Reference::new(node, "camera_geometry", profile).await?,
             ground: Reference::new(node, "ground_to_robot", profile).await?,
             robot: Reference::new(node, "robot_to_ground", profile).await?,
-            kinematics: Reference::new(node, "robot_kinematics", profile).await?,
+            kinematics: AnnouncedReference::new(node, "robot_kinematics", profile).await?,
             support: Reference::new(node, "support_foot_state", profile).await?,
             odometry: AnnouncedReference::new(node, "inputs/odometry", profile).await?,
         })
@@ -549,15 +553,35 @@ impl BodyReferences {
             let mut origin = self.odometry_origin.lock().unwrap();
             origin.get_or_insert(world).inverse() * world
         };
-        self.odometry
-            .publish(
-                &Pose2::new(
-                    point![pose.translation.x, pose.translation.y],
-                    pose.rotation.angle(),
-                ),
-                time,
-            )
-            .await?;
+        let pose = Pose2::new(
+            point![pose.translation.x, pose.translation.y],
+            pose.rotation.angle(),
+        );
+        self.odometry.publish(&pose, time).await?;
+        if self.delta.needed() {
+            let previous = std::mem::replace(
+                &mut *self.previous_grounded.lock().unwrap(),
+                sample.support.map(|_| (time, pose)),
+            );
+            if sample.support.is_some()
+                && let Some((previous_time, previous_pose)) = previous
+                && previous_time < time
+            {
+                self.delta
+                    .publish(
+                        &types::odometry::KinematicOdometryDelta {
+                            previous_time,
+                            time,
+                            current_to_previous: types::odometry::current_to_previous(
+                                previous_pose,
+                                pose,
+                            ),
+                        },
+                        time,
+                    )
+                    .await?;
+            }
+        }
         Ok(())
     }
 }

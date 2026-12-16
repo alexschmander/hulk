@@ -309,7 +309,7 @@ class Quality:
                 localized
                 and status["detail"].endswith(
                     "Waiting for field_mark_association/"
-                    "visual_localization_local"
+                    "visual_localization"
                 ),
                 status["detail"],
             )

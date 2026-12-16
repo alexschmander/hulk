@@ -20,7 +20,7 @@ independently of localization accuracy, use a preset with ideal field pose.
 | Motion & behavior | Common 23-node stack per robot, including search, raw sensor/button bridges, LED handler, whistle filter and HSL communications; one shared gamepad handler | Body geometry, odometry, field pose, first ball, other robots and fixed goalposts |
 | Ball and obstacle filtering | Ball filter, visual-kick selector and obstacle filter | Body geometry, odometry and field pose; synthetic camera detections |
 | Body state & odometry | Kinematics, support foot, ground provider, camera matrix and odometry | Field pose; synthetic camera detections and camera calibration |
-| Localization | Field-mark association and 3D/2D localization | Synthetic camera detections, calibration and coherent camera-motion measurements |
+| Localization | Field-mark association and 3D EKF localization | Synthetic camera detections, calibration and coherent camera-motion measurements |
 
 The profiles are cumulative: each adds the real nodes listed in its row to those of the preceding profiles.
 
@@ -252,7 +252,7 @@ It keeps the goalposts and prioritizes wider projected markings to fit the globa
 Balls, robots and the complete `ground_truth/detected_objects` stream are independent of this limit.
 
 The production obstacle filter subscribes to `current_odometry_to_last_odometry`.
-The workspace odometry node publishes `inputs/odometry` and leaves the delta topic empty.
+The workspace odometry node publishes `inputs/odometry` and `odometry/kinematic_delta`, leaving the obstacle filter’s legacy topic empty.
 The filter therefore falls back to identity for this prediction step, which can affect moving observers.
 
 This tool hosts selected unchanged node entry points in Twix; it does not launch the complete `hulk_ros_z` executable.

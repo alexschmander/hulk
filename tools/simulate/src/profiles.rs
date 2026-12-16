@@ -108,7 +108,7 @@ mod tests {
     #[test]
     fn presets_are_cumulative_and_keep_all_common_nodes() {
         let mut previous = HashSet::new();
-        for (profile, count) in Profile::PRESETS.into_iter().zip([23, 26, 31, 34]) {
+        for (profile, count) in Profile::PRESETS.into_iter().zip([23, 26, 31, 32]) {
             let names: HashSet<_> = profile.nodes().map(|node| node.name).collect();
             assert_eq!(names.len(), count);
             assert!(previous.is_subset(&names));
@@ -150,10 +150,11 @@ mod tests {
                         "camera_matrix",
                         "camera_geometry",
                         "inputs/odometry",
+                        "odometry/kinematic_delta",
                     ],
                     !profile.body_state(),
                 ),
-                (&["ground_to_field"], !profile.localization()),
+                (&["localization/estimate"], !profile.localization()),
             ] {
                 for topic in topics {
                     assert_eq!(profile.publishes(topic), perfect, "{profile:?}: {topic}");
@@ -168,10 +169,7 @@ mod tests {
                 profile.localization()
             );
             assert!(!profile.publishes("balls"));
-            assert_eq!(
-                profile.publishes("visual_odometry/current_left_camera_to_previous_left_camera"),
-                profile.localization()
-            );
+            assert!(!profile.publishes("ground_to_field"));
             let nodes: Vec<_> = profile.nodes().map(|node| node.name).collect();
             assert_eq!(nodes.iter().collect::<HashSet<_>>().len(), nodes.len());
             assert!(nodes.contains(&"search_suggestor"));
@@ -184,9 +182,7 @@ mod tests {
                 ("ground_provider", profile.body_state()),
                 ("camera_matrix_calculator", profile.body_state()),
                 ("odometry", profile.body_state()),
-                ("field_mark_association", profile.localization()),
                 ("localization_3d", profile.localization()),
-                ("localization_2d", profile.localization()),
             ] {
                 assert_eq!(nodes.contains(&node), expected, "{profile:?}: {node}");
             }

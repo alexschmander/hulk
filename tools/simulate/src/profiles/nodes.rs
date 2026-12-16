@@ -136,7 +136,8 @@ macro_rules! references {
 pub(crate) const REFERENCES: &[ReferenceSpec] = {
     use {Estimator::*, Production::*};
     references! {
-        "ground_to_field": Unless(Localization), "Exact planar field pose";
+        "localization/estimate": Unless(Localization), "Exact 3D robot pose";
+        "ground_to_field": Never, "Exact planar field pose";
         "ball_filter/ball_position": Unless(Filtering), "First scene ball, whether visible or not";
         "visual_kick/ball_position": Unless(Filtering), "First scene ball, for visual kicks";
         "obstacles": Unless(Filtering), "Goal posts and every other robot";
@@ -146,10 +147,10 @@ pub(crate) const REFERENCES: &[ReferenceSpec] = {
         "support_foot_state": Unless(BodyState), "Support foot from physical contacts";
         "camera_matrix": Unless(BodyState), "Exact camera geometry and intrinsics";
         "camera_geometry": Unless(BodyState), "Exact body-relative camera geometry";
+        "odometry/kinematic_delta": Unless(BodyState), "Planar motion between grounded samples";
         "inputs/odometry": Unless(BodyState), "Exact planar movement since the odometry origin";
         "detected_objects": Detections, "Visible objects as image boxes; the robot receives optional noise";
         "visual_odometry/current_left_camera_to_visual_odometer": VisualOdometry, "Accumulated camera motion, standing in for stereo VO";
-        "visual_odometry/current_left_camera_to_previous_left_camera": VisualOdometry, "Exact camera-motion delta";
         "balls": Never, "Every scene ball with a stable identity";
     }
 };
@@ -205,4 +206,4 @@ const BODY_STATE: &[NodeSpec] = nodes![
     camera_matrix_calculator,
     odometry
 ];
-const LOCALIZATION: &[NodeSpec] = nodes![field_mark_association, localization_3d, localization_2d];
+const LOCALIZATION: &[NodeSpec] = nodes![localization_3d];

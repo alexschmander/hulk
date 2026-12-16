@@ -31,7 +31,7 @@ impl Probe {
 }
 pub(crate) struct Readiness {
     required: Vec<Probe>,
-    pose: Option<ros_z::cache::Cache<Option<Isometry3<Field, Robot>>>>,
+    pose: Option<ros_z::cache::Cache<types::localization::LocalizationEstimate>>,
 }
 impl Readiness {
     pub async fn new(node: &Node, profile: Profile) -> Result<Self> {
@@ -90,12 +90,17 @@ impl Readiness {
             required.push(
                 Probe::new::<TimeWrapper<types::visual_localization::VisualLocalizationFrame>>(
                     node,
-                    types::visual_localization::VISUAL_LOCALIZATION_TOPIC,
+                    "field_mark_association/visual_localization",
                     |_| true,
                 )
                 .await?,
             );
-            Some(node.subscriber("localization").cache(1).build().await?)
+            Some(
+                node.subscriber("localization/estimate")
+                    .cache(1)
+                    .build()
+                    .await?,
+            )
         } else {
             None
         };
@@ -108,7 +113,8 @@ impl Readiness {
         self.pose.as_ref().map(|pose| {
             pose.get_latest_with_stamp()
                 .is_some_and(|(stamp, estimate)| {
-                    now.duration_since(stamp) < Duration::from_secs(2) && estimate.is_some()
+                    now.duration_since(stamp) < Duration::from_secs(2)
+                        && estimate.robot_to_field.is_some()
                 })
         })
     }
@@ -116,7 +122,10 @@ impl Readiness {
     #[cfg(feature = "distributed")]
     pub fn estimate(&self) -> Option<(Time, Isometry3<Robot, Field>)> {
         let (stamp, pose) = self.pose.as_ref()?.get_latest_with_stamp()?;
-        Some((stamp, (*pose)?.inverse()))
+        Some((
+            stamp,
+            Isometry3::wrap(pose.robot_to_field?.pose.inner.cast::<f32>()),
+        ))
     }
 
     pub fn status(&self, now: Time) -> String {

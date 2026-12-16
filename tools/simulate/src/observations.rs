@@ -403,32 +403,24 @@ struct CameraMotion {
 }
 #[cfg(feature = "robot")]
 impl CameraMotion {
-    fn observe(
-        &mut self,
-        epoch: u64,
-        time: Time,
-        camera: Isometry3<f32>,
-    ) -> (VisualOdometer, Option<VisualOdometryDelta>) {
+    fn observe(&mut self, epoch: u64, time: Time, camera: Isometry3<f32>) -> VisualOdometer {
         let delta = self
             .previous
             .filter(|(old_epoch, old_time, _)| *old_epoch == epoch && *old_time < time)
             .map(|(_, previous_time, previous)| VisualOdometryDelta {
                 previous_time,
-                current_time: time,
                 current_left_camera_to_previous_left_camera: previous.inverse() * camera,
             });
         if delta.is_none() {
             self.origin = camera;
         }
         self.previous = Some((epoch, time, camera));
-        (
-            VisualOdometer {
-                time,
-                epoch,
-                current_left_camera_to_visual_odometer: self.origin.inverse() * camera,
-            },
+        VisualOdometer {
             delta,
-        )
+            time,
+            epoch,
+            current_left_camera_to_visual_odometer: self.origin.inverse() * camera,
+        }
     }
 }
 
@@ -449,8 +441,7 @@ pub(crate) struct CameraInputs {
     info: Publisher<CameraInfo>,
     balls: Reference<TimeWrapper<Vec<Ball>>>,
     detections: AnnouncedReference<Vec<Object<Label>>>,
-    delta: Reference<VisualOdometryDelta>,
-    odometer: Reference<VisualOdometer>,
+    odometer: AnnouncedReference<VisualOdometer>,
     motion: CameraMotion,
     parameters: ros_z::parameter::NodeParameters<crate::parameters::SimulatorParameters>,
     noise: ObservationNoise,
@@ -471,13 +462,7 @@ impl CameraInputs {
             info: node.publisher("inputs/camera_info").build().await?,
             balls: Reference::new(node, "balls", profile).await?,
             detections: AnnouncedReference::new(node, "detected_objects", profile).await?,
-            delta: Reference::new(
-                node,
-                "visual_odometry/current_left_camera_to_previous_left_camera",
-                profile,
-            )
-            .await?,
-            odometer: Reference::new(
+            odometer: AnnouncedReference::new(
                 node,
                 "visual_odometry/current_left_camera_to_visual_odometer",
                 profile,
@@ -524,15 +509,12 @@ impl CameraInputs {
                 .publish_observed(detections, &observed, time)
                 .await?;
         }
-        let (odometer, delta) = self.motion.observe(
+        let odometer = self.motion.observe(
             frame.epoch,
             time,
             frame.sample.frame_camera().camera_to_world,
         );
         self.odometer.publish(&odometer, time).await?;
-        if let Some(delta) = delta {
-            self.delta.publish(&delta, time).await?;
-        }
         // The first frame of a replacement may arrive late in the match.
         // Frames captured for its predecessor are outside this instance's lifetime.
         if self.last_sequence != 0 {
@@ -952,8 +934,8 @@ mod tests {
                 nalgebra::vector![0.3, 0.0, 0.0],
                 nalgebra::vector![0.0, -0.1, 0.0],
             );
-        let (initial, delta) = motion.observe(0, Time::from_nanos(1), first);
-        assert!(delta.is_none());
+        let initial = motion.observe(0, Time::from_nanos(1), first);
+        assert!(initial.delta.is_none());
         assert!(
             initial
                 .current_left_camera_to_visual_odometer
@@ -962,12 +944,12 @@ mod tests {
                 .norm()
                 < 1e-6
         );
-        let (_, a) = motion.observe(0, Time::from_nanos(2), second);
-        let (total, b) = motion.observe(0, Time::from_nanos(3), third);
-        let b = b.unwrap();
+        let a = motion.observe(0, Time::from_nanos(2), second);
+        let total = motion.observe(0, Time::from_nanos(3), third);
+        let b = total.delta.unwrap();
         assert_eq!(b.previous_time, Time::from_nanos(2));
-        assert_eq!(b.current_time, total.time);
-        let composed = a.unwrap().current_left_camera_to_previous_left_camera
+        assert_eq!(total.time, Time::from_nanos(3));
+        let composed = a.delta.unwrap().current_left_camera_to_previous_left_camera
             * b.current_left_camera_to_previous_left_camera;
         assert!(
             (composed.translation.vector
@@ -984,8 +966,8 @@ mod tests {
                 .angle_to(&total.current_left_camera_to_visual_odometer.rotation)
                 < 1e-5
         );
-        let (_, reset_delta) = motion.observe(1, Time::from_nanos(4), first);
-        assert!(reset_delta.is_none());
+        let reset = motion.observe(1, Time::from_nanos(4), first);
+        assert!(reset.delta.is_none());
     }
 }
 
@@ -994,7 +976,8 @@ mod tracking_output_gate_tests {
     use super::*;
     use coordinate_systems::{Field, Robot};
     use field_mark_association::{
-        FieldMarkAssociationParameters, FieldMarkAssociationState, find_detected_visual_features,
+        AssociationInput, FieldMarkAssociationParameters, GlobalAssociationInput,
+        associate_global_visual_features, associate_visual_features, find_detected_visual_features,
     };
     use linear_algebra::Isometry3;
     use projection::camera_matrix::CameraMatrix;
@@ -1006,28 +989,23 @@ mod tracking_output_gate_tests {
         field: FieldDimensions,
     }
 
-    fn acquired_tracker(params: &FieldMarkAssociationParameters) -> FieldMarkAssociationState {
+    fn check_startup(params: &FieldMarkAssociationParameters) {
         let mut start: Startup =
             serde_json::from_str(include_str!("../tests/fixtures/localization_startup.json"))
                 .unwrap();
         select_landmarks(&mut start.objects);
         let features = find_detected_visual_features(&start.objects);
-        let mut tracker = FieldMarkAssociationState::default();
-        for _ in 0..params.pose_hint.recovery_frames {
-            let frame = tracker.associate_visual_features_with_debug(
-                &features,
-                &start.camera,
-                &start.field,
-                Some(localization_3d::initial_robot_to_field_from_field_dimensions(&start.field)),
-                params,
-                false,
-            );
-            if frame.accepted_global_pose.is_some() {
-                assert!(frame.associations.len() >= 3);
-                return tracker;
-            }
-        }
-        panic!("visible startup landmarks did not acquire localization");
+        let result = associate_global_visual_features(GlobalAssociationInput {
+            visual_features: &features,
+            robot_to_ground: start.camera.ground_to_robot.inverse().rotation(),
+            robot_to_camera: start.camera.head_to_camera * start.camera.robot_to_head,
+            camera_intrinsic: start.camera.intrinsics,
+            field_dimensions: &start.field,
+            parameters: &params.global_localizer,
+            heading: None,
+        })
+        .expect("visible startup landmarks did not match");
+        assert!(result.associations.len() >= 3);
     }
 
     #[test]
@@ -1036,7 +1014,7 @@ mod tracking_output_gate_tests {
             "../../../etc/parameters/base/field_mark_association.json5"
         ))
         .unwrap();
-        acquired_tracker(&params);
+        check_startup(&params);
     }
 
     #[derive(Deserialize)]
@@ -1069,24 +1047,35 @@ mod tracking_output_gate_tests {
             .bind_parameter_as::<FieldMarkAssociationParameters>("field_mark_association")
             .unwrap();
         let params = configured.snapshot();
-        let tracker = acquired_tracker(params.typed());
+        check_startup(params.typed());
         for fixture in &fixtures {
             let features = find_detected_visual_features(&fixture.objects);
-            let camera = CameraMatrix {
-                head_to_camera: Isometry3::wrap(fixture.camera.robot_to_camera.inner),
-                intrinsics: fixture.camera.intrinsics,
-                ..Default::default()
-            };
-            let result = tracker.clone().associate_visual_features_with_debug(
-                &features,
-                &camera,
-                &fixture.field_dimensions,
-                Some(fixture.pose_hint),
+            use types::localization::{LocalizationState, LocalizationStatus, PoseEstimate};
+            let time = Time::from_nanos(1);
+            let result = associate_visual_features(
+                AssociationInput {
+                    status: &LocalizationStatus {
+                        time,
+                        epoch: 0,
+                        generation: 1,
+                        state: LocalizationState::Tracking,
+                        heading: None,
+                    },
+                    attitude: None,
+                    tracking: Some(&PoseEstimate {
+                        pose: Isometry3::wrap(fixture.pose_hint.inner.cast::<f64>()),
+                        // The recorded predictor has up to 0.044 rad of yaw error.
+                        covariance: nalgebra::SMatrix::identity() * 0.02_f64.powi(2),
+                    }),
+                    visual_features: &features,
+                    robot_to_camera: fixture.camera.robot_to_camera,
+                    camera_intrinsic: fixture.camera.intrinsics,
+                    field_dimensions: &fixture.field_dimensions,
+                    time,
+                },
                 params.typed(),
-                false,
-            );
-            // The upstream associator finds the correct pair even in the view
-            // that produced a wrong match with the experimental estimator.
+            )
+            .expect("tracking rejected a recorded sparse pair");
             assert_eq!(result.associations.len(), 2, "lost a correct sparse pair");
             for association in result.associations {
                 let robot = fixture.truth_robot_to_field.inverse().inner

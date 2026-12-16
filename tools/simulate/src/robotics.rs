@@ -427,19 +427,7 @@ impl RobotStack {
                         } else {
                             types::field_dimensions::GlobalFieldSide::Home
                         });
-                    behavior
-                        .publish(
-                            frame.sample.ground_to_world,
-                            frame
-                                .balls
-                                .first()
-                                .map(|ball| (ball.position, ball.velocity)),
-                            &frame.field,
-                            side,
-                            &frame.robots,
-                            frame.time,
-                        )
-                        .await?;
+                    behavior.publish(&frame, side).await?;
                     camera_inputs.publish(&frame).await?;
                     #[cfg(feature = "distributed")]
                     frame_ack.send_replace((frame.sequence, camera_inputs.skipped_frames()));

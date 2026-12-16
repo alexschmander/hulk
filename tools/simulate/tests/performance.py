@@ -29,30 +29,22 @@ from mcp_smoke import Client, ROOT
 PROFILES = ('motion_behavior', 'filtering', 'body_state_odometry', 'localization')
 
 
-# The 3D node also publishes a startup prior. Only a nonempty localization
-# confirms field lock. The corresponding hint supplies capture time and the
-# robot-to-field transform in the same direction as the scene pose.
-POSE_SOURCES = [{'topic': 'localization'}, {'topic': 'localization/association_pose_hint'}]
+POSE_SOURCES = [{'topic': 'localization/estimate'}]
 
 
 def localized_pose(samples, end_ns, namespace):
-    rows = {sample['topic']: sample for sample in samples}
-    lock = rows['localization']
-    hint = rows['localization/association_pose_hint']
-    assert lock['value']['$type'] == 'some', ('field pose unavailable', namespace)
-    value = hint['value']
-    assert value['inner']['$type'] == 'some', ('pose hint unavailable', namespace)
-    pose = value['inner']['value']
-    assert pose['source']['variant_name'] != 'StartupPrior', namespace
+    estimate = next(sample for sample in samples if sample['topic'] == 'localization/estimate')
+    value = estimate['value']
+    field = value['robot_to_field']
+    assert field['$type'] == 'some', ('field pose unavailable', namespace)
     stamp = value['time']['duration']
     capture_ns = int(stamp['secs']) * 1_000_000_000 + int(stamp['nanos'])
     # Simulation receipt times are relative to the session. Capture and
     # publisher times are absolute on the worker's logical clock.
-    hint_age = max(0, end_ns - int(hint['selected_time_ns'])) + max(
-        0, int(hint['source_time_ns']) - capture_ns)
-    age_ns = max(hint_age, end_ns - int(lock['selected_time_ns']))
+    age_ns = max(0, end_ns - int(estimate['selected_time_ns'])) + max(
+        0, int(estimate['source_time_ns']) - capture_ns)
     assert age_ns <= 250_000_000, (namespace, age_ns)
-    return pose['robot_to_field'], age_ns
+    return field['value']['pose'], age_ns
 
 
 def process_stats(pid):

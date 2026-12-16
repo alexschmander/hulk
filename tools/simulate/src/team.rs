@@ -1095,12 +1095,9 @@ mod runtime_tests {
                             member
                                 .local()
                                 .node()
-                                .subscriber::<Option<
-                                    linear_algebra::Isometry3<
-                                        coordinate_systems::Field,
-                                        coordinate_systems::Robot,
-                                    >,
-                                >>("localization")
+                                .subscriber::<types::localization::LocalizationEstimate>(
+                                    "localization/estimate",
+                                )
                                 .cache(1)
                                 .build()
                                 .await
@@ -1125,13 +1122,20 @@ mod runtime_tests {
                     estimates.iter().all(|(estimate, truth)| {
                         estimate
                             .get_latest()
-                            .is_some_and(|estimate| estimate.is_some())
+                            .is_some_and(|estimate| estimate.robot_to_field.is_some())
                             && truth.get_latest().is_some()
                     })
                 });
                 for (index, (estimate, truth)) in estimates.iter().enumerate() {
                     let estimate = estimate.get_latest().unwrap();
-                    let actual = estimate.unwrap().inverse().inner.translation.vector;
+                    let actual = estimate
+                        .robot_to_field
+                        .unwrap()
+                        .pose
+                        .inner
+                        .cast::<f32>()
+                        .translation
+                        .vector;
                     let truth = truth.get_latest().unwrap();
                     let expected = truth.inner.translation.vector;
                     assert!(

@@ -10,9 +10,8 @@ It does not start the full `hulk_ros_z` executable, real cameras, neural detecti
 | Motion & behavior | Common stack below | Raw joint/IMU samples; perfect ground/camera geometry, field pose, selected ball and obstacles |
 | Ball and obstacle filtering | `ball_filter`, `visual_kick_ball_selector`, `obstacle_filter` | Raw sensors; synthetic detections; perfect ground/camera geometry, planar odometry and field pose |
 | Body state & odometry | `kinematics_provider`, `support_foot_estimator`, `ground_provider`, `camera_matrix_calculator`, `odometry` | Raw sensors, camera calibration, synthetic detections and perfect field pose |
-| Localization | `field_mark_association`, `localization_3d`, `localization_2d` | Raw sensors, camera calibration, synthetic detections and camera-motion measurements substituting for stereo VO |
+| Localization | `localization_3d` (includes field-mark association) | Raw sensors, camera calibration, synthetic detections and camera-motion measurements substituting for stereo VO |
 
-The Rust crate names for the last two nodes are `localization-3d` and `localization-2d`; their runtime node names are `localization3d` and `localization2d`.
 The profiles are cumulative in robotics coverage. Enabling an estimator group removes the corresponding truth substitutes from its production topics. Disabled groups keep those substitutes.
 `search_suggestor` runs in every profile as part of behavior. Its hypothetical-ball subscriber is idle when `ball_filter` is disabled; no synthetic search policy or hypotheses are supplied.
 All physical reference topics remain declared under `ground_truth/` in every profile, regardless of which estimators are running. They publish when a native subscriber is present, including raw MCAP recording. Production substitute inputs keep their original cadence independently of diagnostic demand.
@@ -44,16 +43,16 @@ Each player runs 23 nodes. The session shares a single `controller_handler` and 
 | `robot_to_ground`, `ground_to_robot` | Truth | Truth | Ground provider | Ground provider |
 | `camera_matrix`, `camera_geometry` | Truth | Truth | Camera-matrix calculator | Camera-matrix calculator |
 | `inputs/camera_info` | Simulator calibration | Simulator calibration | Simulator calibration | Simulator calibration |
-| `inputs/odometry` | Truth | Truth | Odometry node | Odometry node |
+| `inputs/odometry`, `odometry/kinematic_delta` | Truth | Truth | Odometry node | Odometry node |
 | `current_odometry_to_last_odometry` | Not needed | No producer, matching production | No producer, matching production | No producer, matching production |
 | `detected_objects` and its announcements | Not needed | Synthetic observations | Synthetic observations | Synthetic observations, including field marks |
 | `ball_filter/ball_position`, `visual_kick/ball_position` | Truth | Real filters/selector | Real filters/selector | Real filters/selector |
 | `obstacles` | Truth | Obstacle filter | Obstacle filter | Obstacle filter |
 | Ball hypotheses | No producer | Ball filter | Ball filter | Ball filter |
 | Search suggestions | Search suggestor | Search suggestor | Search suggestor | Search suggestor |
-| `visual_odometry/current_left_camera_to_visual_odometer` and `visual_odometry/current_left_camera_to_previous_left_camera` | Not needed | Not needed | Not needed | Simulated camera motion |
-| Field associations and localization poses | Not needed | Not needed | Not needed | Real association/localization nodes |
-| `ground_to_field` | Truth | Truth | Truth | Localization 2D projection |
+| `visual_odometry/current_left_camera_to_visual_odometer` | Not needed | Not needed | Not needed | Simulated camera motion |
+| Field associations | Not needed | Not needed | Not needed | 3D EKF |
+| `localization/estimate` | Truth | Truth | Truth | 3D EKF |
 | `position_of_interest` | Minimal tool fallback using the selected ball topic | Same, using filtered ball | Same | Same |
 
 The attention substitute follows the selected ball topic. With no available ball it looks one metre forward.
@@ -70,15 +69,14 @@ No production estimator subscribes to these comparison streams.
   image-space objects without true landmark identifiers. With localization enabled, the robot sees up to
   eight field landmarks per frame, retaining posts and the widest markings. The reference stays complete.
 - The simulated odometer accumulates camera motion relative to the start of the current epoch.
-  The separate delta topic relates consecutive camera poses, including head and body movement.
+  The optional delta in the same message relates consecutive camera poses, including head and body movement.
   A reset or robot edit starts a new epoch with identity motion and no cross-epoch delta.
-- The localizer publishes an optional field-to-robot transform on `localization`.
-  Only a populated value confirms field acquisition. The time-stamped `localization/pose_3d`
-  can contain a startup prior. The 2D node projects that pose to `ground_to_field`.
-  The benchmark checks the lock and uses the time-stamped robot-to-field pose from
-  `localization/association_pose_hint`, rejecting startup priors.
-- [Simulator parameters](parameters) calibrate forward odometry for the K1 model and allow sparse
-  landmark pairs during tracking. Real robot defaults remain in the base parameter layer.
+- The production EKF publishes `localization/estimate`. A populated `robot_to_field` confirms
+  field acquisition. During dead reckoning the EKF can retain this pose in the `LostTrack` state.
+  Consumers project the 3D pose using the timestamped `robot_to_ground` transform.
+  The simulator keeps the planar reference on `ground_truth/ground_to_field`.
+- [Simulator parameters](parameters) calibrate forward odometry for the K1 model and limit tracking
+  matches to a 20-pixel radius for synthetic detections. Real robot defaults remain in the base layer.
 
 ## Known limitations
 

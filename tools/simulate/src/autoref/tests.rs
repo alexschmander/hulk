@@ -551,7 +551,6 @@ fn automatic_referee_robot_roundtrip_and_physical_penalty_handling() {
             .map(|s| serde_json::from_value(serde_json::Value::String(s)).unwrap())
             .unwrap_or(crate::Profile::MotionBehavior),
     };
-    let localization = config.profile.localization();
     let team = runtime
         .block_on(Team::new(runtime.handle().clone(), config))
         .unwrap();
@@ -637,7 +636,7 @@ fn automatic_referee_robot_roundtrip_and_physical_penalty_handling() {
             let pose = m
                 .local()
                 .node()
-                .subscriber::<Isometry2<Ground, Field>>("ground_to_field")
+                .subscriber::<types::localization::LocalizationEstimate>("localization/estimate")
                 .cache(1)
                 .build()
                 .await
@@ -650,17 +649,17 @@ fn automatic_referee_robot_roundtrip_and_physical_penalty_handling() {
                 .build()
                 .await
                 .unwrap();
-            let localized = m
+            let ground = m
                 .local()
                 .node()
-                .subscriber::<Option<linear_algebra::Isometry3<Field, coordinate_systems::Robot>>>(
-                    "localization",
-                )
-                .cache(1)
+                .subscriber::<types::time_wrapper::TimeWrapper<
+                    Option<linear_algebra::Isometry3<coordinate_systems::Robot, Ground>>,
+                >>("robot_to_ground")
+                .cache(128)
                 .build()
                 .await
                 .unwrap();
-            caches.push((pose, truth, localized));
+            caches.push((pose, truth, ground));
         }
         caches
     });
@@ -831,19 +830,18 @@ fn automatic_referee_robot_roundtrip_and_physical_penalty_handling() {
         "second-half pose agrees with the new field frame",
         &mut worker,
         &mut || {
-            poses.iter().all(|(pose, truth, localized)| {
-                if pose.latest_stamp().is_none_or(|stamp| stamp <= second_half)
-                    || (localization
-                        && (localized
-                            .latest_stamp()
-                            .is_none_or(|stamp| stamp <= second_half)
-                            || !localized.get_latest().is_some_and(|pose| pose.is_some())))
-                {
-                    return false;
-                }
-                let (Some(pose), Some(truth)) = (pose.get_latest(), truth.get_latest()) else {
+            poses.iter().all(|(pose, truth, ground)| {
+                let Some(estimate) = pose.get_latest().filter(|v| v.time > second_half) else {
                     return false;
                 };
+                let (Some(field), Some(ground), Some(truth)) = (
+                    estimate.robot_to_field,
+                    types::localization::robot_to_ground_at(ground, estimate.time),
+                    truth.get_latest(),
+                ) else {
+                    return false;
+                };
+                let pose = types::localization::project_ground_to_field(field.pose, ground);
                 let error = truth.inner.inverse() * pose.inner;
                 error.translation.vector.norm() < 0.25 && error.rotation.angle().abs() < 0.15
             })

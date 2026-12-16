@@ -5,11 +5,13 @@ use color_eyre::Result;
 use coordinate_systems::{Field, Ground};
 use linear_algebra::{Isometry2, Point2, point, vector};
 use ros_z::{prelude::*, time::Time};
+use types::localization::{LocalizationEstimate, LocalizationState, PoseEstimate};
 use types::{ball_position::BallPosition, field_dimensions::GlobalFieldSide, obstacles::Obstacle};
 
 use crate::{profiles::Profile, reference::Reference};
 
 pub struct BehaviorInputs {
+    estimate: Reference<LocalizationEstimate>,
     pose: Reference<Isometry2<Ground, Field>>,
     ball: Reference<Option<BallPosition<Ground>>>,
     visual_ball: Reference<Option<BallPosition<Ground>>>,
@@ -21,6 +23,7 @@ pub struct BehaviorInputs {
 impl BehaviorInputs {
     pub async fn new(node: &Node, profile: Profile) -> Result<Self> {
         Ok(Self {
+            estimate: Reference::new(node, "localization/estimate", profile).await?,
             pose: Reference::new(node, "ground_to_field", profile).await?,
             ball: Reference::new(node, "ball_filter/ball_position", profile).await?,
             visual_ball: Reference::new(node, "visual_kick/ball_position", profile).await?,
@@ -36,16 +39,46 @@ impl BehaviorInputs {
 
     pub async fn publish(
         &self,
-        ground_to_world: nalgebra::Isometry3<f32>,
-        ball: Option<([f64; 3], [f64; 3])>,
-        field: &types::field_dimensions::FieldDimensions,
+        frame: &crate::observations::Frame,
         side: GlobalFieldSide,
-        robots: &[[f32; 3]],
-        time: Time,
     ) -> Result<()> {
+        let ground_to_world = frame.sample.ground_to_world;
+        let time = frame.time;
+        let field = &frame.field;
         let pose = ground_to_field(ground_to_world, side);
-        let ball = ball
-            .map(|(position, velocity)| ball_in_ground(ground_to_world, position, velocity, time));
+        if self.estimate.needed() {
+            let robot = frame.sample.robot_to_world.cast::<f64>();
+            let field_rotation = match side {
+                GlobalFieldSide::Home => nalgebra::Isometry3::identity(),
+                GlobalFieldSide::Away => {
+                    nalgebra::Isometry3::rotation(nalgebra::Vector3::z() * std::f64::consts::PI)
+                }
+            };
+            // Local stays in the simulation world when the teams switch sides.
+            self.estimate
+                .publish(
+                    &LocalizationEstimate {
+                        time,
+                        epoch: frame.epoch,
+                        generation: frame.epoch,
+                        state: LocalizationState::Tracking,
+                        robot_to_local: PoseEstimate {
+                            pose: linear_algebra::Isometry3::wrap(robot),
+                            covariance: nalgebra::SMatrix::zeros(),
+                        },
+                        robot_to_field: Some(PoseEstimate {
+                            pose: linear_algebra::Isometry3::wrap(field_rotation * robot),
+                            covariance: nalgebra::SMatrix::zeros(),
+                        }),
+                    },
+                    time,
+                )
+                .await?;
+        }
+        let ball = frame
+            .balls
+            .first()
+            .map(|ball| ball_in_ground(ground_to_world, ball.position, ball.velocity, time));
         let obstacles = if self.obstacles.needed() {
             let inverse = ground_to_world.inverse();
             use types::field_dimensions::{Half, Side};
@@ -59,7 +92,7 @@ impl BehaviorInputs {
                     })
                 })
                 .collect();
-            obstacles.extend(robots.iter().map(|position| {
+            obstacles.extend(frame.robots.iter().map(|position| {
                 let p = inverse * nalgebra::Point3::from(*position);
                 Obstacle::robot(point![p.x, p.y], 0.2, 0.25)
             }));

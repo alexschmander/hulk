@@ -62,7 +62,7 @@ fn validate_profile(profile: crate::Profile, require_acquisition: bool) {
             node.subscriber::<types::time_wrapper::TimeWrapper<projection::camera_matrix::CameraMatrix>>("ground_truth/camera_matrix").cache(128).build().await.unwrap(),
             node.subscriber::<types::time_wrapper::TimeWrapper<projection::camera_matrix::CameraMatrix>>("camera_matrix").cache(128).build().await.unwrap(),
             node.subscriber::<linear_algebra::Isometry2<coordinate_systems::Ground,coordinate_systems::Field>>("ground_truth/ground_to_field").cache(10).build().await.unwrap(),
-            node.subscriber::<linear_algebra::Isometry2<coordinate_systems::Ground,coordinate_systems::Field>>("ground_to_field").cache(10).build().await.unwrap(),
+            node.subscriber::<types::localization::LocalizationEstimate>("localization/estimate").cache(10).build().await.unwrap(),
             node.subscriber::<Vec<types::object_detection::Object<types::object_detection::RobocupObjectLabel>>>("ground_truth/detected_objects").cache(10).build().await.unwrap(),
             node.subscriber::<Option<types::ball_position::BallPosition<coordinate_systems::Ground>>>("ball_filter/ball_position").cache(10).build().await.unwrap(),
         )
@@ -122,7 +122,8 @@ fn validate_profile(profile: crate::Profile, require_acquisition: bool) {
         "camera_matrix",
         "camera_geometry",
         "inputs/odometry",
-        "ground_to_field",
+        "localization/estimate",
+        "odometry/kinematic_delta",
         "ball_filter/ball_position",
         "visual_kick/ball_position",
         "obstacles",
@@ -159,10 +160,6 @@ fn validate_profile(profile: crate::Profile, require_acquisition: bool) {
             ("detected_objects", usize::from(profile.detections())),
             (
                 "visual_odometry/current_left_camera_to_visual_odometer",
-                usize::from(profile.localization()),
-            ),
-            (
-                "visual_odometry/current_left_camera_to_previous_left_camera",
                 usize::from(profile.localization()),
             ),
             (
@@ -1012,17 +1009,19 @@ fn validate_localization(
     use coordinate_systems::{Field, Ground};
     use linear_algebra::Isometry2;
     use types::{time_wrapper::TimeWrapper, visual_localization::VisualLocalizationFrame};
-    let (localized, pose, truth, associations, diagnostics) = runtime.block_on(async {
+    let (pose, ground, truth, associations, diagnostics, vo) = runtime.block_on(async {
         let node = io.node();
         (
-            node.subscriber::<Option<linear_algebra::Isometry3<Field, coordinate_systems::Robot>>>(
-                "localization",
+            node.subscriber::<types::localization::LocalizationEstimate>(
+                "localization/estimate",
             )
-            .cache(10)
+            .cache(128)
             .build()
             .await
             .unwrap(),
-            node.subscriber::<Isometry2<Ground, Field>>("ground_to_field")
+            node.subscriber::<TimeWrapper<
+                Option<linear_algebra::Isometry3<coordinate_systems::Robot, Ground>>,
+            >>("robot_to_ground")
                 .cache(128)
                 .build()
                 .await
@@ -1033,14 +1032,19 @@ fn validate_localization(
                 .await
                 .unwrap(),
             node.subscriber::<TimeWrapper<VisualLocalizationFrame>>(
-                types::visual_localization::VISUAL_LOCALIZATION_TOPIC,
+                "field_mark_association/visual_localization",
             )
             .cache(32)
             .build()
             .await
             .unwrap(),
-            node.subscriber::<TimeWrapper<localization_3d::SolveDiagnostics>>(
-                "debug/solve_diagnostics",
+            node.subscriber::<localization_3d::EkfDiagnostics>("debug/ekf_diagnostics")
+                .cache(32)
+                .build()
+                .await
+                .unwrap(),
+            node.subscriber::<types::visual_odometry::VisualOdometer>(
+                "visual_odometry/current_left_camera_to_visual_odometer",
             )
             .cache(32)
             .build()
@@ -1048,13 +1052,28 @@ fn validate_localization(
             .unwrap(),
         )
     });
+    let projected_pose = || {
+        let estimate = pose.get_latest()?;
+        let ground = types::localization::robot_to_ground_at(&ground, estimate.time)?;
+        Some((
+            estimate.time,
+            types::localization::project_ground_to_field(estimate.robot_to_field?.pose, ground),
+        ))
+    };
+    let active = || {
+        diagnostics.get_latest().is_some_and(|d| {
+            d.state_count > 0
+                && d.measurement_count > 0
+                && d.imu_bias
+                    .covariance
+                    .iter()
+                    .flatten()
+                    .all(|x| x.is_finite())
+        }) && vo.get_latest().is_some_and(|v| v.delta.is_some())
+    };
     if !require_acquisition {
         let start = Instant::now();
-        while !diagnostics.get_latest().is_some_and(|d| {
-            d.inner.visual_odometry.factor_count > 0 && d.inner.total_error.is_finite()
-        }) || associations.get_latest().is_none()
-            || localized.get_latest().is_none()
-        {
+        while !active() || associations.get_latest().is_none() || pose.get_latest().is_none() {
             assert!(io.poll().is_none(), "{}", io.status());
             assert!(
                 start.elapsed() < Duration::from_secs(3),
@@ -1069,7 +1088,10 @@ fn validate_localization(
             "association node did not emit frames"
         );
         assert!(io.ready());
-        if !localized.get_latest().is_some_and(|pose| pose.is_some()) {
+        if !pose
+            .get_latest()
+            .is_some_and(|pose| pose.robot_to_field.is_some())
+        {
             assert!(
                 io.status().contains("acquiring"),
                 "startup prior was presented as an acquired pose"
@@ -1081,11 +1103,10 @@ fn validate_localization(
         return;
     }
     let start = Instant::now();
-    while !localized.get_latest().is_some_and(|pose| pose.is_some())
+    while projected_pose().is_none()
         || !associations
             .get_latest()
             .is_some_and(|frame| frame.inner.associations.len() >= 5)
-        || pose.get_latest().is_none()
         || truth.get_latest().is_none()
     {
         assert!(io.poll().is_none(), "{}", io.status());
@@ -1102,8 +1123,8 @@ fn validate_localization(
             .get_latest()
             .is_some_and(|v| v.inner.associations.len() >= 5)
     );
-    let estimated = pose.get_latest().unwrap();
-    let actual = truth.get_nearest(pose.latest_stamp().unwrap()).unwrap();
+    let (stamp, estimated) = projected_pose().unwrap();
+    let actual = truth.get_nearest(stamp).unwrap();
     let error = (estimated.inner.translation.vector - actual.inner.translation.vector).norm();
     let yaw_error = estimated
         .inner
@@ -1178,12 +1199,12 @@ fn validate_localization(
             .unwrap();
         assert!(io.poll().is_none(), "{}", io.status());
         assert!(!io.status().contains("Emergency stop"), "{}", io.status());
-        if let Some(stamp) = pose.latest_stamp() {
+        if let Some((stamp, estimated)) = projected_pose() {
             assert!(
                 io.now().duration_since(stamp) < Duration::from_millis(500),
                 "localization stopped publishing fresh poses"
             );
-            if let (Some(estimated), Some(actual)) = (pose.get_latest(), truth.get_nearest(stamp)) {
+            if let Some(actual) = truth.get_nearest(stamp) {
                 max_error = max_error.max(
                     (estimated.inner.translation.vector - actual.inner.translation.vector).norm(),
                 );
@@ -1211,25 +1232,14 @@ fn validate_localization(
         max_yaw_error < 0.10,
         "tracking localization yaw error {max_yaw_error} rad"
     );
-    let diagnostics = diagnostics
-        .get_latest()
-        .expect("localization solver did not emit diagnostics");
-    let solve = &diagnostics.inner;
     assert!(
-        solve.visual_odometry.factor_count > 0,
-        "missing VO factors: {solve:?}"
+        active(),
+        "missing VO or invalid EKF diagnostics: {:?}",
+        diagnostics.get_latest()
     );
-    assert!(
-        solve.total_error.is_finite()
-            && !matches!(
-                solve.optimizer_status,
-                localization_3d::SolveOptimizerStatus::InvalidSystem
-            ),
-        "{solve:?}"
-    );
+    assert!(projected_pose().is_some(), "lost field pose while walking");
     eprintln!(
-        "Localization: 3 s simulated walking/head tracking max error {max_error:.4} m, yaw {max_yaw_error:.4} rad; factors {}, solve {:?}",
-        solve.factor_count, solve.optimizer_status
+        "Localization: 3 s simulated walking/head tracking max error {max_error:.4} m, yaw {max_yaw_error:.4} rad"
     );
 }
 

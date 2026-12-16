@@ -47,7 +47,6 @@ robot = [
   "dep:camera_matrix_calculator",
   "dep:cdr",
   "dep:fall_detection",
-  "dep:field_mark_association",
   "dep:game_controller_filter",
   "dep:game_controller_state_filter",
   "dep:global_parameter_provider",
@@ -55,7 +54,6 @@ robot = [
   "dep:hardware_interface",
   "dep:kinematics_provider",
   "dep:led_handler",
-  "dep:localization-2d",
   "dep:localization-3d",
   "dep:low_state_bridge",
   "dep:mcap",
@@ -116,7 +114,6 @@ egui_bevy = { optional = true, workspace = true }
 egui_material_icons = { optional = true, workspace = true }
 enum-map = { version = "2.7", optional = true }
 fall_detection = { optional = true, workspace = true }
-field_mark_association = { optional = true, workspace = true }
 font8x8 = { version = "0.3", optional = true }
 game_controller_autoreferee = { optional = true, git = "https://github.com/RoboCup-HumanoidSoccerLeague/GameController", rev = "a6cc98bb9f7c0f03912134b333194af3fa880798" }
 game_controller_core = { optional = true, git = "https://github.com/RoboCup-HumanoidSoccerLeague/GameController", rev = "a6cc98bb9f7c0f03912134b333194af3fa880798" }
@@ -135,7 +132,6 @@ kinematics = { workspace = true }
 kinematics_provider = { optional = true, workspace = true }
 led_handler = { optional = true, workspace = true }
 linear_algebra = { workspace = true }
-localization-2d = { optional = true, workspace = true }
 localization-3d = { optional = true, workspace = true }
 log = { workspace = true }
 low_state_bridge = { optional = true, workspace = true }
@@ -213,5 +209,6 @@ path = "src/bin/simulator_robot.rs"
 required-features = ["robot", "distributed"]
 
 [dev-dependencies]
+field_mark_association.workspace = true
 hsl_network = { workspace = true }
 ros-z-schema = { workspace = true }
