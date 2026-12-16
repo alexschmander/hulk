@@ -1,6 +1,7 @@
 //! Presentation shared by local and remote Twix. No simulator runtime lives here.
 pub mod badges;
 pub mod referee;
+pub mod robot_mesh;
 
 use egui::{Margin, Rect, Response, RichText, Role, Stroke, Ui, WidgetInfo};
 use egui_material_icons::icons;

@@ -10018,6 +10018,7 @@ dependencies = [
 name = "simulator-ui"
 version = "0.1.0"
 dependencies = [
+ "bevy",
  "egui",
  "egui_material_icons",
  "simulator-protocol",

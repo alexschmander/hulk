@@ -1,6 +1,6 @@
-use std::{collections::HashMap, path::Path};
+use std::collections::HashMap;
 
-use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology, prelude::*};
+use bevy::prelude::*;
 
 use super::object::ObjectPart;
 use crate::bevy_mujoco::MujocoBody;
@@ -26,7 +26,9 @@ impl FromWorld for RobotAssets {
                 let path = crate::assets::simulator_root()
                     .join("assets/meshes")
                     .join(link.mesh);
-                let mesh = load_binary_stl(&path)
+                let mesh = std::fs::read(&path)
+                    .map_err(|error| error.to_string())
+                    .and_then(|bytes| simulator_ui::robot_mesh::load_binary_stl(&bytes))
                     .unwrap_or_else(|error| panic!("failed to load {}: {error}", path.display()));
                 (link.mesh, world.resource_mut::<Assets<Mesh>>().add(mesh))
             })
@@ -96,71 +98,4 @@ pub fn spawn(commands: &mut Commands, assets: &RobotAssets, transform: Transform
     }
 
     owner
-}
-
-fn load_binary_stl(path: &Path) -> Result<Mesh, String> {
-    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
-    if bytes.len() < 84 {
-        return Err("file is too short to be a binary STL".to_owned());
-    }
-
-    let triangle_count =
-        u32::from_le_bytes(bytes[80..84].try_into().expect("slice has length 4")) as usize;
-    let expected_length = 84 + triangle_count * 50;
-    if bytes.len() < expected_length {
-        return Err(format!(
-            "expected {expected_length} bytes, got {}",
-            bytes.len()
-        ));
-    }
-
-    let mut positions = Vec::with_capacity(triangle_count * 3);
-    let mut normals = Vec::with_capacity(triangle_count * 3);
-    let mut offset = 84;
-
-    for _ in 0..triangle_count {
-        let normal = convert(read_vec3(&bytes, offset));
-        offset += 12;
-        let mut triangle = [Vec3::ZERO; 3];
-        for vertex in &mut triangle {
-            *vertex = convert(read_vec3(&bytes, offset));
-            offset += 12;
-        }
-        offset += 2;
-
-        let normal = normal.try_normalize().unwrap_or_else(|| {
-            (triangle[1] - triangle[0])
-                .cross(triangle[2] - triangle[0])
-                .normalize_or_zero()
-        });
-        positions.extend(triangle.map(|vertex| vertex.to_array()));
-        normals.extend([normal.to_array(); 3]);
-    }
-
-    Ok(Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals))
-}
-
-fn read_vec3(bytes: &[u8], offset: usize) -> [f32; 3] {
-    [
-        read_f32(bytes, offset),
-        read_f32(bytes, offset + 4),
-        read_f32(bytes, offset + 8),
-    ]
-}
-
-fn read_f32(bytes: &[u8], offset: usize) -> f32 {
-    f32::from_le_bytes(
-        bytes[offset..offset + 4]
-            .try_into()
-            .expect("slice has length 4"),
-    )
-}
-
-fn convert([x, y, z]: [f32; 3]) -> Vec3 {
-    Vec3::new(x, z, -y)
 }
