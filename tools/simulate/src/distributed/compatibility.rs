@@ -30,7 +30,7 @@ pub(super) fn contract() -> String {
     };
     let mut hash = Sha256::new();
     hash.update(
-        b"K1/step/2;failure-receipt/1;little-endian;fixed;xyz-m;xyzw;world-z-up;camera-rdf;rad;ns;HSL-20-return-4",
+        b"K1/step/3;failure-receipt/1;little-endian;fixed;xyz-m;xyzw;world-z-up;camera-rdf;rad;ns;HSL-20-return-4",
     );
     hash.update(VERSION.to_le_bytes());
     hash.update(STEP_NS.to_le_bytes());

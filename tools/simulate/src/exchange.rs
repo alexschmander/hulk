@@ -15,7 +15,7 @@ use crate::observations::Frame;
 use crate::robot_io::JOINTS;
 use crate::{
     observations::Ball,
-    robot_io::{Observation, validate_command},
+    robot_io::{Observation, SensorDemand, validate_command},
     simulated_sdk::Control,
 };
 #[cfg(any(feature = "robot", test))]
@@ -71,6 +71,8 @@ pub(crate) struct StepResult {
     pub penalized: bool,
     pub away: bool,
     pub needs_detections: bool,
+    /// Optional measurements requested in the next sample on this stream.
+    pub sensors: SensorDemand,
     pub publication_ns: u64,
     pub estimate_wait_ns: u64,
     pub wait_ns: u64,
@@ -85,6 +87,7 @@ impl Step {
         clock_ns: i64,
         last_camera: u64,
         last_epoch: u64,
+        mut sensors: SensorDemand,
     ) -> Result<bool, String> {
         if self.capture_ns != clock_ns || clock_ns < 0 {
             return Err("Sample capture time disagrees with worker clock".into());
@@ -110,7 +113,8 @@ impl Step {
         {
             return Err("Invalid step inputs".into());
         }
-        validate_observation(&self.sample)?;
+        sensors.camera |= self.camera.is_some();
+        validate_observation(&self.sample, sensors)?;
         if let Some(camera) = &self.camera {
             camera.validate(last_camera)?;
         }
@@ -158,7 +162,10 @@ impl Camera {
 }
 
 #[cfg(any(feature = "robot", test))]
-pub(crate) fn validate_observation(sample: &Observation) -> Result<(), String> {
+pub(crate) fn validate_observation(
+    sample: &Observation,
+    required: SensorDemand,
+) -> Result<(), String> {
     let low = &sample.low_state;
     if !low.motor_state_parallel.is_empty() || low.motor_state_serial.len() != JOINTS.len() {
         return Err("Expected exactly 22 serial motor samples".into());
@@ -189,51 +196,71 @@ pub(crate) fn validate_observation(sample: &Observation) -> Result<(), String> {
         return Err("Non-finite inertial sample".into());
     }
 
-    let k = &sample.kinematics;
-    let c = &sample.camera_matrix;
-    let transforms = [
-        &sample.robot_to_world,
-        &sample.camera_to_world,
-        &sample.ground_to_world,
-        &sample.ground_to_robot.inner,
-        &k.torso.torso_to_robot.inner,
-        &k.head.neck_to_robot.inner,
-        &k.head.head_to_robot.inner,
-        &k.left_arm.inner_shoulder_to_robot.inner,
-        &k.left_arm.outer_shoulder_to_robot.inner,
-        &k.left_arm.upper_arm_to_robot.inner,
-        &k.left_arm.forearm_to_robot.inner,
-        &k.right_arm.inner_shoulder_to_robot.inner,
-        &k.right_arm.outer_shoulder_to_robot.inner,
-        &k.right_arm.upper_arm_to_robot.inner,
-        &k.right_arm.forearm_to_robot.inner,
-        &k.left_leg.pelvis_to_robot.inner,
-        &k.left_leg.hip_to_robot.inner,
-        &k.left_leg.thigh_to_robot.inner,
-        &k.left_leg.tibia_to_robot.inner,
-        &k.left_leg.ankle_to_robot.inner,
-        &k.left_leg.foot_to_robot.inner,
-        &k.left_leg.sole_to_robot.inner,
-        &k.right_leg.pelvis_to_robot.inner,
-        &k.right_leg.hip_to_robot.inner,
-        &k.right_leg.thigh_to_robot.inner,
-        &k.right_leg.tibia_to_robot.inner,
-        &k.right_leg.ankle_to_robot.inner,
-        &k.right_leg.foot_to_robot.inner,
-        &k.right_leg.sole_to_robot.inner,
+    if required.kinematics && sample.kinematics.is_none()
+        || required.camera && sample.camera.is_none()
+    {
+        return Err("Missing requested body measurements".into());
+    }
+    let is_unit =
+        |q: &nalgebra::UnitQuaternion<f32>| (q.quaternion().norm_squared() - 1.0).abs() <= 1e-3;
+    let valid = |t: &nalgebra::Isometry3<f32>| {
+        t.translation.vector.iter().all(|v| v.is_finite()) && is_unit(&t.rotation)
+    };
+    if !valid(&sample.robot_to_world)
+        || !valid(&sample.ground_to_world)
+        || !valid(&sample.ground_to_robot.inner)
+    {
+        return Err("Invalid body transform or quaternion".into());
+    }
+    if let Some(k) = &sample.kinematics
+        && ![
+            &k.torso.torso_to_robot.inner,
+            &k.head.neck_to_robot.inner,
+            &k.head.head_to_robot.inner,
+            &k.left_arm.inner_shoulder_to_robot.inner,
+            &k.left_arm.outer_shoulder_to_robot.inner,
+            &k.left_arm.upper_arm_to_robot.inner,
+            &k.left_arm.forearm_to_robot.inner,
+            &k.right_arm.inner_shoulder_to_robot.inner,
+            &k.right_arm.outer_shoulder_to_robot.inner,
+            &k.right_arm.upper_arm_to_robot.inner,
+            &k.right_arm.forearm_to_robot.inner,
+            &k.left_leg.pelvis_to_robot.inner,
+            &k.left_leg.hip_to_robot.inner,
+            &k.left_leg.thigh_to_robot.inner,
+            &k.left_leg.tibia_to_robot.inner,
+            &k.left_leg.ankle_to_robot.inner,
+            &k.left_leg.foot_to_robot.inner,
+            &k.left_leg.sole_to_robot.inner,
+            &k.right_leg.pelvis_to_robot.inner,
+            &k.right_leg.hip_to_robot.inner,
+            &k.right_leg.thigh_to_robot.inner,
+            &k.right_leg.tibia_to_robot.inner,
+            &k.right_leg.ankle_to_robot.inner,
+            &k.right_leg.foot_to_robot.inner,
+            &k.right_leg.sole_to_robot.inner,
+        ]
+        .into_iter()
+        .all(valid)
+    {
+        return Err("Invalid kinematics transform".into());
+    }
+    let Some(camera) = &sample.camera else {
+        return Ok(());
+    };
+    let c = &camera.camera_matrix;
+    if ![
+        &camera.camera_to_world,
         &c.ground_to_robot.inner,
         &c.robot_to_head.inner,
         &c.head_to_camera.inner,
         &c.ground_to_camera.inner,
-    ];
-    let is_unit =
-        |q: &nalgebra::UnitQuaternion<f32>| (q.quaternion().norm_squared() - 1.0).abs() <= 1e-3;
-    if !transforms
-        .iter()
-        .all(|t| t.translation.vector.iter().all(|v| v.is_finite()) && is_unit(&t.rotation))
+    ]
+    .into_iter()
+    .all(valid)
         || !is_unit(&c.correction_in_robot.inner)
     {
-        return Err("Invalid body transform or quaternion".into());
+        return Err("Invalid camera transform or quaternion".into());
     }
     if !c
         .intrinsics

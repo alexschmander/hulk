@@ -203,24 +203,25 @@ pub(crate) fn detect_scene(
     goal_height: f32,
 ) -> Vec<Object<Label>> {
     let mut output = Vec::new();
-    let world_to_camera = sample.camera_to_world.inverse();
+    let optics = sample.frame_camera();
+    let world_to_camera = optics.camera_to_world.inverse();
     let project = |position: Point3<f32>| -> Option<(Point2<Pixel>, f32)> {
         let camera = world_to_camera * position;
         if camera.z <= 0.01 {
             return None;
         }
-        let pixel = sample
+        let pixel = optics
             .camera_matrix
             .intrinsics
             .project(linear_algebra::Vector3::wrap(camera.coords));
         (pixel.x() >= 0.0
             && pixel.y() >= 0.0
-            && pixel.x() < sample.camera_matrix.image_size.x()
-            && pixel.y() < sample.camera_matrix.image_size.y())
+            && pixel.x() < optics.camera_matrix.image_size.x()
+            && pixel.y() < optics.camera_matrix.image_size.y())
         .then_some((pixel, camera.z))
     };
     let visible = |position: Point3<f32>, tolerance: f32| {
-        let origin = sample.camera_to_world.translation.vector.cast::<f64>();
+        let origin = optics.camera_to_world.translation.vector.cast::<f64>();
         let offset = position.coords.cast::<f64>() - origin;
         let distance = offset.norm();
         if distance < 0.01 {
@@ -259,7 +260,7 @@ pub(crate) fn detect_scene(
             if !visible(position, field.ball_radius + 0.005) {
                 continue;
             }
-            let radius = sample.camera_matrix.intrinsics.focals.x * field.ball_radius / depth;
+            let radius = optics.camera_matrix.intrinsics.focals.x * field.ball_radius / depth;
             // Keep the true center even when the silhouette crosses the image edge.
             output.push(bbox(
                 Label::Ball,
@@ -281,11 +282,11 @@ pub(crate) fn detect_scene(
         if !visible(center, 0.25) {
             continue;
         }
-        let top = sample
+        let top = optics
             .camera_matrix
             .intrinsics
             .project(linear_algebra::Vector3::wrap(top.coords));
-        let radius = sample.camera_matrix.intrinsics.focals.x * 0.22 / depth;
+        let radius = optics.camera_matrix.intrinsics.focals.x * 0.22 / depth;
         output.push(bbox(
             Label::Robot,
             point![bottom.x() - radius, top.y()],
@@ -312,12 +313,12 @@ pub(crate) fn detect_scene(
             if top.z <= 0.01 {
                 continue;
             }
-            let top_pixel = sample
+            let top_pixel = optics
                 .camera_matrix
                 .intrinsics
                 .project(linear_algebra::Vector3::wrap(top.coords));
             let radius =
-                sample.camera_matrix.intrinsics.focals.x * field.goal_post_diameter / (2.0 * depth);
+                optics.camera_matrix.intrinsics.focals.x * field.goal_post_diameter / (2.0 * depth);
             // Consumers use bottom-center as the footpoint. Do not move it by clipping.
             output.push(bbox(
                 label,
@@ -326,7 +327,7 @@ pub(crate) fn detect_scene(
             ));
         } else {
             let radius =
-                (sample.camera_matrix.intrinsics.focals.x * field.line_width / depth).max(1.0);
+                (optics.camera_matrix.intrinsics.focals.x * field.line_width / depth).max(1.0);
             output.push(bbox(
                 label,
                 point![pixel.x() - radius, pixel.y() - radius],
@@ -370,7 +371,8 @@ fn landmarks(field: &FieldDimensions) -> Vec<(Label, Point2<coordinate_systems::
 
 #[cfg(feature = "robot")]
 pub(crate) fn camera_info(sample: &Observation, time: Time) -> CameraInfo {
-    let intrinsics = sample.camera_matrix.intrinsics;
+    let matrix = &sample.frame_camera().camera_matrix;
+    let intrinsics = matrix.intrinsics;
     let (fx, fy, cx, cy) = (
         f64::from(intrinsics.focals.x),
         f64::from(intrinsics.focals.y),
@@ -382,8 +384,8 @@ pub(crate) fn camera_info(sample: &Observation, time: Time) -> CameraInfo {
             stamp: time.to_wallclock().into(),
             frame_id: "left_camera_optical".into(),
         },
-        width: sample.camera_matrix.image_size.x() as u32,
-        height: sample.camera_matrix.image_size.y() as u32,
+        width: matrix.image_size.x() as u32,
+        height: matrix.image_size.y() as u32,
         distortion_model: "plumb_bob".into(),
         d: vec![0.0; 5],
         k: [fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0],
@@ -522,9 +524,11 @@ impl CameraInputs {
                 .publish_observed(detections, &observed, time)
                 .await?;
         }
-        let (odometer, delta) =
-            self.motion
-                .observe(frame.epoch, time, frame.sample.camera_to_world);
+        let (odometer, delta) = self.motion.observe(
+            frame.epoch,
+            time,
+            frame.sample.frame_camera().camera_to_world,
+        );
         self.odometer.publish(&odometer, time).await?;
         if let Some(delta) = delta {
             self.delta.publish(&delta, time).await?;
@@ -560,8 +564,8 @@ mod tests {
     fn concurrent_visibility_queries_match_serial_results() {
         let data = model();
         let sample = RobotBinding::new(&data, "").unwrap().observe(&data);
-        let robots =
-            [sample.camera_to_world * nalgebra::point![0.0, 0.0, 2.0]].map(|p| p.coords.into());
+        let robots = [sample.frame_camera().camera_to_world * nalgebra::point![0.0, 0.0, 2.0]]
+            .map(|p| p.coords.into());
         let query = || {
             serde_json::to_value(detect_scene(
                 &data,
@@ -594,9 +598,9 @@ mod tests {
     fn robot_detections_keep_visible_boxes_and_reject_off_camera_targets() {
         let mut data = model();
         let sample = RobotBinding::new(&data, "").unwrap().observe(&data);
-        let visible = sample.camera_to_world * nalgebra::point![0.0, 0.0, 2.0];
-        let behind = sample.camera_to_world * nalgebra::point![0.0, 0.0, -2.0];
-        let outside = sample.camera_to_world * nalgebra::point![20.0, 0.0, 2.0];
+        let visible = sample.frame_camera().camera_to_world * nalgebra::point![0.0, 0.0, 2.0];
+        let behind = sample.frame_camera().camera_to_world * nalgebra::point![0.0, 0.0, -2.0];
+        let outside = sample.frame_camera().camera_to_world * nalgebra::point![20.0, 0.0, 2.0];
         let robots = [visible, behind, outside].map(|p| p.coords.into());
         let detections = detect_scene(
             &mut data,
@@ -624,10 +628,10 @@ mod tests {
         let info = camera_info(&sample, Time::from_nanos(42));
         assert_eq!(
             projection::intrinsic::Intrinsic::from(&info),
-            sample.camera_matrix.intrinsics
+            sample.frame_camera().camera_matrix.intrinsics
         );
-        let center = sample.camera_to_world * nalgebra::point![0.0, 0.0, 2.0];
-        let behind = sample.camera_to_world * nalgebra::point![0.0, 0.0, -2.0];
+        let center = sample.frame_camera().camera_to_world * nalgebra::point![0.0, 0.0, 2.0];
+        let behind = sample.frame_camera().camera_to_world * nalgebra::point![0.0, 0.0, -2.0];
         let balls = [
             Ball {
                 id: 1,
@@ -754,10 +758,11 @@ mod tests {
             ];
             assert!([Side::Left, Side::Right].iter().any(|&side| {
                 let position = field.goal_post(Half::Opponent, side);
-                let camera = sample.camera_to_world.inverse()
+                let camera = sample.frame_camera().camera_to_world.inverse()
                     * nalgebra::point![position.x(), position.y(), 0.0];
                 (anchor
                     - sample
+                        .frame_camera()
                         .camera_matrix
                         .intrinsics
                         .project(linear_algebra::Vector3::wrap(camera.coords)))
@@ -772,8 +777,8 @@ mod tests {
                 .count(),
             2
         );
-        let occluder = sample.camera_to_world * nalgebra::point![0.0, 0.0, 1.0];
-        let target = sample.camera_to_world * nalgebra::point![0.0, 0.0, 2.0];
+        let occluder = sample.frame_camera().camera_to_world * nalgebra::point![0.0, 0.0, 1.0];
+        let target = sample.frame_camera().camera_to_world * nalgebra::point![0.0, 0.0, 2.0];
         let mut spec =
             MjSpec::from_xml(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/k1_robot.xml")).unwrap();
         spec.world_body_mut()
@@ -847,7 +852,11 @@ mod tests {
             RobotBinding::new(&data, "").unwrap().observe(&data)
         };
         let position = point![2.0, 0.3];
-        let pixel = sample.camera_matrix.ground_to_pixel(position).unwrap();
+        let pixel = sample
+            .frame_camera()
+            .camera_matrix
+            .ground_to_pixel(position)
+            .unwrap();
         let object = Object {
             label: Label::Robot,
             bounding_box: BoundingBox {
@@ -869,7 +878,7 @@ mod tests {
                     time,
                     &TimeWrapper {
                         time,
-                        inner: sample.camera_matrix.clone(),
+                        inner: sample.frame_camera().camera_matrix.clone(),
                     },
                 )
                 .await

@@ -28,9 +28,12 @@ fn step() -> Step {
         robot_to_world: pose,
         #[cfg(feature = "physics")]
         camera_housing: 0x7fff_ffff,
-        camera_to_world: pose,
+        camera: Some(crate::robot_io::CameraSample {
+            camera_to_world: pose,
+            camera_matrix,
+        }),
         ground_to_world: nalgebra::Isometry3::translation(1.0, -2.0, 0.0),
-        kinematics: Default::default(),
+        kinematics: Some(Default::default()),
         support: Some(SupportFootState::Both),
         low_state: LowState {
             motor_state_serial: (0..22)
@@ -43,7 +46,6 @@ fn step() -> Step {
             ..Default::default()
         },
         ground_to_robot,
-        camera_matrix,
     };
     Step {
         tick: 11,
@@ -107,6 +109,7 @@ fn result() -> StepResult {
         penalized: false,
         away: true,
         needs_detections: true,
+        sensors: SensorDemand::ALL,
         publication_ns: 2345,
         estimate_wait_ns: 1678,
         wait_ns: 3456,
@@ -118,13 +121,16 @@ fn k1_step_fixture_uses_xyz_xyzw_and_the_same_wire_layout_on_both_hosts() {
     let sample = step();
     let bytes = codec().serialize(&sample).unwrap();
     let decoded: Step = codec().deserialize(&bytes).unwrap();
-    assert_eq!(decoded.validate(10, 10 * STEP_NS, 3, 5), Ok(true));
+    assert_eq!(
+        decoded.validate(10, 10 * STEP_NS, 3, 5, SensorDemand::ALL),
+        Ok(true)
+    );
     assert_eq!(codec().serialize(&decoded).unwrap(), bytes);
     assert_eq!(
         decoded.sample.low_state.motor_state_serial[21].position,
         21. * 0.01
     );
-    assert_eq!(decoded.sample.camera_matrix, sample.sample.camera_matrix);
+    assert_eq!(decoded.sample.camera, sample.sample.camera);
     assert_eq!(decoded.events, sample.events);
     assert_eq!(decoded.camera.unwrap().balls[0].id, 82);
     assert_eq!(&bytes[..8], &11u64.to_le_bytes());
@@ -173,17 +179,26 @@ fn k1_step_fixture_uses_xyz_xyzw_and_the_same_wire_layout_on_both_hosts() {
             .deserialize::<StepResult>(&response[..response.len() - 1])
             .is_err()
     );
-    assert_eq!((bytes.len(), response.len()), (2024, 704));
+    assert_eq!((bytes.len(), response.len()), (2026, 706));
 }
 
 #[test]
 fn clock_and_stationary_camera_are_independently_sequenced() {
     let mut s = step();
-    let validate = |s: &Step| s.validate(10, 10 * STEP_NS, 3, 5);
+    let validate = |s: &Step| s.validate(10, 10 * STEP_NS, 3, 5, SensorDemand::ALL);
     assert_eq!(validate(&s), Ok(true));
-    assert!(s.validate(11, 11 * STEP_NS, 4, 5).is_err());
-    assert!(s.validate(10, 10 * STEP_NS, 4, 5).is_err());
-    assert!(s.validate(10, 10 * STEP_NS, 3, 6).is_err());
+    assert!(
+        s.validate(11, 11 * STEP_NS, 4, 5, SensorDemand::ALL)
+            .is_err()
+    );
+    assert!(
+        s.validate(10, 10 * STEP_NS, 4, 5, SensorDemand::ALL)
+            .is_err()
+    );
+    assert!(
+        s.validate(10, 10 * STEP_NS, 3, 6, SensorDemand::ALL)
+            .is_err()
+    );
     s.next_ns = s.capture_ns + 1;
     assert!(validate(&s).is_err());
     s.next_ns = s.capture_ns;
@@ -200,11 +215,40 @@ fn clock_and_stationary_camera_are_independently_sequenced() {
 }
 
 #[test]
+fn compact_steps_obey_the_previous_request_and_always_include_frame_geometry() {
+    let mut tick = step();
+    tick.camera = None;
+    let full = codec().serialize(&tick).unwrap();
+    let validate = |s: &Step, demand| s.validate(10, 10 * STEP_NS, 3, 5, demand);
+    tick.sample.kinematics = None;
+    assert!(validate(&tick, SensorDemand::ALL).is_err());
+    let camera_only = SensorDemand {
+        camera: true,
+        kinematics: false,
+    };
+    assert_eq!(validate(&tick, camera_only), Ok(true));
+    tick.sample.camera = None;
+    let compact = codec().serialize(&tick).unwrap();
+    assert!(compact.len() + 900 < full.len());
+    let mut decoded: Step = codec().deserialize(&compact).unwrap();
+    assert_eq!(validate(&decoded, SensorDemand::default()), Ok(true));
+    assert!(validate(&decoded, camera_only).is_err());
+    decoded.camera = step().camera;
+    assert!(validate(&decoded, SensorDemand::default()).is_err());
+    decoded.sample.camera = step().sample.camera;
+    assert_eq!(validate(&decoded, SensorDemand::default()), Ok(true));
+}
+
+#[test]
 fn malformed_observations_are_rejected_before_publication() {
     let reject = |edit: fn(&mut Step)| {
         let mut sample = step();
         edit(&mut sample);
-        assert!(sample.validate(10, 10 * STEP_NS, 3, 5).is_err());
+        assert!(
+            sample
+                .validate(10, 10 * STEP_NS, 3, 5, SensorDemand::ALL)
+                .is_err()
+        );
     };
     reject(|s| {
         s.sample.low_state.motor_state_serial.pop();
@@ -225,13 +269,24 @@ fn malformed_observations_are_rejected_before_publication() {
     reject(|s| {
         s.sample
             .kinematics
+            .as_mut()
+            .unwrap()
             .left_leg
             .foot_to_robot
             .inner
             .translation
             .x = f32::NAN
     });
-    reject(|s| s.sample.camera_matrix.intrinsics.focals.x = -1.);
+    reject(|s| {
+        s.sample
+            .camera
+            .as_mut()
+            .unwrap()
+            .camera_matrix
+            .intrinsics
+            .focals
+            .x = -1.
+    });
     reject(|s| s.camera.as_mut().unwrap().balls[0].velocity[1] = f64::INFINITY);
     reject(|s| s.camera.as_mut().unwrap().robots.resize(10, [0.; 3]));
     reject(|s| {
@@ -343,15 +398,19 @@ fn measured_geometry_and_serial_state_survive_the_robot_boundary() {
     binding.reset_joints(&mut data);
     let mut payload = step();
     payload.sample = binding.observe(&data);
-    payload.validate(10, 10 * STEP_NS, 3, 5).unwrap();
+    payload
+        .validate(10, 10 * STEP_NS, 3, 5, SensorDemand::ALL)
+        .unwrap();
     let encoded = codec().serialize(&payload).unwrap();
     let decoded: Step = codec().deserialize(&encoded).unwrap();
-    decoded.validate(10, 10 * STEP_NS, 3, 5).unwrap();
+    decoded
+        .validate(10, 10 * STEP_NS, 3, 5, SensorDemand::ALL)
+        .unwrap();
     assert_eq!(
         payload.sample.ground_to_robot,
         decoded.sample.ground_to_robot
     );
-    assert_eq!(payload.sample.camera_matrix, decoded.sample.camera_matrix);
+    assert_eq!(payload.sample.camera, decoded.sample.camera);
     assert_eq!(
         payload.sample.low_state.motor_state_serial,
         decoded.sample.low_state.motor_state_serial

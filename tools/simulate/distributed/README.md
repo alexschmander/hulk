@@ -45,6 +45,11 @@ viewer and robot workers do not run MuJoCo.
 Linux robot workers [group automatically by L3 cache](#optional-cpu-placement-on-one-host)
 on suitable hosts. Pass `--no-cpu-grouping` to `simulator-robot` to disable grouping.
 
+Rebuild the server and workers together when upgrading to the smaller sensor
+packets (K1 step contract 3). The server rejects incompatible workers during
+registration, including paused replacements. Regenerate any pinned worker
+fingerprints. The manifest format and Twix viewer protocol are unchanged.
+
 ## Try it on one host
 
 Run the following commands in separate terminals. The [small manifest](local.toml)

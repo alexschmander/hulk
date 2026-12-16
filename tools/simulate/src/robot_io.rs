@@ -89,6 +89,28 @@ pub struct RobotBinding {
     acceleration: usize,
 }
 
+/// Optional body references. A camera frame always carries its own geometry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "distributed", derive(serde::Serialize, serde::Deserialize))]
+pub(crate) struct SensorDemand {
+    pub kinematics: bool,
+    pub camera: bool,
+}
+
+impl SensorDemand {
+    pub const ALL: Self = Self {
+        kinematics: true,
+        camera: true,
+    };
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "distributed", derive(serde::Serialize, serde::Deserialize))]
+pub struct CameraSample {
+    pub camera_to_world: nalgebra::Isometry3<f32>,
+    pub camera_matrix: CameraMatrix,
+}
+
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "distributed", derive(serde::Serialize, serde::Deserialize))]
 pub struct Observation {
@@ -97,13 +119,21 @@ pub struct Observation {
     #[cfg(feature = "physics")]
     #[cfg_attr(feature = "distributed", serde(skip))]
     pub camera_housing: usize,
-    pub camera_to_world: nalgebra::Isometry3<f32>,
+    pub camera: Option<CameraSample>,
     pub ground_to_world: nalgebra::Isometry3<f32>,
-    pub kinematics: kinematics::robot_kinematics::RobotKinematics,
+    pub kinematics: Option<kinematics::robot_kinematics::RobotKinematics>,
     pub support: Option<types::support_foot::SupportFootState>,
     pub low_state: LowState,
     pub ground_to_robot: Isometry3<Ground, Robot>,
-    pub camera_matrix: CameraMatrix,
+}
+
+impl Observation {
+    /// Called only on camera ticks, after validation for network samples.
+    pub(crate) fn frame_camera(&self) -> &CameraSample {
+        self.camera
+            .as_ref()
+            .expect("frame requires camera geometry")
+    }
 }
 
 #[cfg(any(feature = "physics", test))]
@@ -280,13 +310,14 @@ impl RobotBinding {
     pub fn observe(&self, data: &Data) -> Observation {
         let mut contacts = GroundContacts::default();
         contacts.update(data);
-        self.observe_with_contacts(data, &contacts)
+        self.observe_with_contacts(data, &contacts, SensorDemand::ALL)
     }
 
     pub(crate) fn observe_with_contacts(
         &self,
         data: &Data,
         contacts: &GroundContacts,
+        demand: SensorDemand,
     ) -> Observation {
         let sensors = data.sensordata();
         let orientation = quaternion(&sensors[self.orientation..self.orientation + 4]);
@@ -324,64 +355,75 @@ impl RobotBinding {
         };
         let robot_to_world = body_pose(data, self.trunk);
         let world_to_robot = robot_to_world.inverse();
-        let head_to_world = body_pose(data, self.head);
         let [left, right] = self.feet.map(|id| data.xpos()[id]);
         let ground_to_world = ground_pose(robot_to_world, left, right);
         let ground_to_robot = Isometry3::wrap(world_to_robot * ground_to_world);
-        // MuJoCo camera: right, up, backwards. Projection camera: right, down, forwards.
-        let camera_to_world = nalgebra::Isometry3::from_parts(
-            Translation3::from(nalgebra::Vector3::from(
-                data.cam_xpos()[self.camera].map(|v| v as f32),
-            )),
-            UnitQuaternion::from_matrix(&Matrix3::from_row_slice(
-                &data.cam_xmat()[self.camera].map(|v| v as f32),
-            )) * UnitQuaternion::from_euler_angles(std::f32::consts::PI, 0.0, 0.0),
-        );
-        let mut camera_matrix = self.camera_matrix.clone();
-        camera_matrix.ground_to_robot = ground_to_robot;
-        camera_matrix.robot_to_head = Isometry3::wrap(head_to_world.inverse() * robot_to_world);
-        camera_matrix.head_to_camera = Isometry3::wrap(camera_to_world.inverse() * head_to_world);
-        camera_matrix.compute_memoized();
-        camera_matrix.horizon = projection::horizon::Horizon::from_parameters(
-            camera_matrix.ground_to_camera,
-            &camera_matrix.intrinsics,
-        );
-        let relative = self.bodies.map(|id| world_to_robot * body_pose(data, id));
-        let mut kinematics = kinematics::robot_kinematics::RobotKinematics::default();
-        kinematics.head.neck_to_robot = Isometry3::wrap(relative[0]);
-        kinematics.head.head_to_robot = Isometry3::wrap(relative[1]);
-        kinematics.left_arm.inner_shoulder_to_robot = Isometry3::wrap(relative[2]);
-        kinematics.left_arm.outer_shoulder_to_robot = Isometry3::wrap(relative[3]);
-        kinematics.left_arm.upper_arm_to_robot = Isometry3::wrap(relative[4]);
-        kinematics.left_arm.forearm_to_robot = Isometry3::wrap(relative[5]);
-        kinematics.right_arm.inner_shoulder_to_robot = Isometry3::wrap(relative[6]);
-        kinematics.right_arm.outer_shoulder_to_robot = Isometry3::wrap(relative[7]);
-        kinematics.right_arm.upper_arm_to_robot = Isometry3::wrap(relative[8]);
-        kinematics.right_arm.forearm_to_robot = Isometry3::wrap(relative[9]);
-        kinematics.left_leg.pelvis_to_robot = Isometry3::wrap(relative[10]);
-        kinematics.left_leg.hip_to_robot = Isometry3::wrap(relative[11]);
-        kinematics.left_leg.thigh_to_robot = Isometry3::wrap(relative[12]);
-        kinematics.left_leg.tibia_to_robot = Isometry3::wrap(relative[13]);
-        kinematics.left_leg.ankle_to_robot = Isometry3::wrap(relative[14]);
-        kinematics.left_leg.foot_to_robot = Isometry3::wrap(relative[15]);
-        kinematics.right_leg.pelvis_to_robot = Isometry3::wrap(relative[16]);
-        kinematics.right_leg.hip_to_robot = Isometry3::wrap(relative[17]);
-        kinematics.right_leg.thigh_to_robot = Isometry3::wrap(relative[18]);
-        kinematics.right_leg.tibia_to_robot = Isometry3::wrap(relative[19]);
-        kinematics.right_leg.ankle_to_robot = Isometry3::wrap(relative[20]);
-        kinematics.right_leg.foot_to_robot = Isometry3::wrap(relative[21]);
-        kinematics.left_leg.sole_to_robot = Isometry3::wrap(
-            relative[15]
-                * nalgebra::Isometry3::from(nalgebra::Translation3::from(
-                    kinematics::robot_dimensions::RobotDimensions::LEFT_FOOT_TO_LEFT_SOLE.inner,
+        let camera = demand.camera.then(|| {
+            let head_to_world = body_pose(data, self.head);
+            // MuJoCo camera: right, up, backwards. Projection camera: right, down, forwards.
+            let camera_to_world = nalgebra::Isometry3::from_parts(
+                Translation3::from(nalgebra::Vector3::from(
+                    data.cam_xpos()[self.camera].map(|v| v as f32),
                 )),
-        );
-        kinematics.right_leg.sole_to_robot = Isometry3::wrap(
-            relative[21]
-                * nalgebra::Isometry3::from(nalgebra::Translation3::from(
-                    kinematics::robot_dimensions::RobotDimensions::RIGHT_FOOT_TO_RIGHT_SOLE.inner,
-                )),
-        );
+                UnitQuaternion::from_matrix(&Matrix3::from_row_slice(
+                    &data.cam_xmat()[self.camera].map(|v| v as f32),
+                )) * UnitQuaternion::from_euler_angles(std::f32::consts::PI, 0.0, 0.0),
+            );
+            let mut camera_matrix = self.camera_matrix.clone();
+            camera_matrix.ground_to_robot = ground_to_robot;
+            camera_matrix.robot_to_head = Isometry3::wrap(head_to_world.inverse() * robot_to_world);
+            camera_matrix.head_to_camera =
+                Isometry3::wrap(camera_to_world.inverse() * head_to_world);
+            camera_matrix.compute_memoized();
+            camera_matrix.horizon = projection::horizon::Horizon::from_parameters(
+                camera_matrix.ground_to_camera,
+                &camera_matrix.intrinsics,
+            );
+            CameraSample {
+                camera_to_world,
+                camera_matrix,
+            }
+        });
+        let kinematics = demand.kinematics.then(|| {
+            let relative = self.bodies.map(|id| world_to_robot * body_pose(data, id));
+            let mut kinematics = kinematics::robot_kinematics::RobotKinematics::default();
+            kinematics.head.neck_to_robot = Isometry3::wrap(relative[0]);
+            kinematics.head.head_to_robot = Isometry3::wrap(relative[1]);
+            kinematics.left_arm.inner_shoulder_to_robot = Isometry3::wrap(relative[2]);
+            kinematics.left_arm.outer_shoulder_to_robot = Isometry3::wrap(relative[3]);
+            kinematics.left_arm.upper_arm_to_robot = Isometry3::wrap(relative[4]);
+            kinematics.left_arm.forearm_to_robot = Isometry3::wrap(relative[5]);
+            kinematics.right_arm.inner_shoulder_to_robot = Isometry3::wrap(relative[6]);
+            kinematics.right_arm.outer_shoulder_to_robot = Isometry3::wrap(relative[7]);
+            kinematics.right_arm.upper_arm_to_robot = Isometry3::wrap(relative[8]);
+            kinematics.right_arm.forearm_to_robot = Isometry3::wrap(relative[9]);
+            kinematics.left_leg.pelvis_to_robot = Isometry3::wrap(relative[10]);
+            kinematics.left_leg.hip_to_robot = Isometry3::wrap(relative[11]);
+            kinematics.left_leg.thigh_to_robot = Isometry3::wrap(relative[12]);
+            kinematics.left_leg.tibia_to_robot = Isometry3::wrap(relative[13]);
+            kinematics.left_leg.ankle_to_robot = Isometry3::wrap(relative[14]);
+            kinematics.left_leg.foot_to_robot = Isometry3::wrap(relative[15]);
+            kinematics.right_leg.pelvis_to_robot = Isometry3::wrap(relative[16]);
+            kinematics.right_leg.hip_to_robot = Isometry3::wrap(relative[17]);
+            kinematics.right_leg.thigh_to_robot = Isometry3::wrap(relative[18]);
+            kinematics.right_leg.tibia_to_robot = Isometry3::wrap(relative[19]);
+            kinematics.right_leg.ankle_to_robot = Isometry3::wrap(relative[20]);
+            kinematics.right_leg.foot_to_robot = Isometry3::wrap(relative[21]);
+            kinematics.left_leg.sole_to_robot = Isometry3::wrap(
+                relative[15]
+                    * nalgebra::Isometry3::from(nalgebra::Translation3::from(
+                        kinematics::robot_dimensions::RobotDimensions::LEFT_FOOT_TO_LEFT_SOLE.inner,
+                    )),
+            );
+            kinematics.right_leg.sole_to_robot = Isometry3::wrap(
+                relative[21]
+                    * nalgebra::Isometry3::from(nalgebra::Translation3::from(
+                        kinematics::robot_dimensions::RobotDimensions::RIGHT_FOOT_TO_RIGHT_SOLE
+                            .inner,
+                    )),
+            );
+            kinematics
+        });
         use types::support_foot::SupportFootState;
         let support = match self.feet.map(|body| contacts.touching[body]) {
             [true, true] => Some(SupportFootState::Both),
@@ -392,13 +434,12 @@ impl RobotBinding {
         Observation {
             robot_to_world,
             camera_housing: self.head,
-            camera_to_world,
+            camera,
             ground_to_world,
             kinematics,
             support,
             low_state,
             ground_to_robot,
-            camera_matrix,
         }
     }
 }
@@ -460,6 +501,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn optional_measurements_leave_motor_imu_and_pose_samples_unchanged() {
+        let data = model();
+        let binding = RobotBinding::new(&data, "").unwrap();
+        let full = binding.observe(&data);
+        let mut contacts = GroundContacts::default();
+        contacts.update(&data);
+        for camera in [false, true] {
+            for kinematics in [false, true] {
+                let sample = binding.observe_with_contacts(
+                    &data,
+                    &contacts,
+                    SensorDemand { camera, kinematics },
+                );
+                assert_eq!(sample.camera.is_some(), camera);
+                assert_eq!(sample.kinematics.is_some(), kinematics);
+                assert_eq!(
+                    sample.low_state.motor_state_serial,
+                    full.low_state.motor_state_serial
+                );
+                assert_eq!(sample.low_state.imu_state, full.low_state.imu_state);
+                assert_eq!(sample.robot_to_world, full.robot_to_world);
+                assert_eq!(sample.ground_to_world, full.ground_to_world);
+                assert_eq!(sample.support, full.support);
+                if camera {
+                    assert_eq!(sample.camera, full.camera);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn cached_optics_preserve_camera_geometry_across_motion_and_rebinding() {
         fn compare_camera(binding: &RobotBinding, data: &Data) {
             let observation = binding.observe(data);
@@ -476,9 +548,9 @@ pub(crate) mod tests {
                 vector![width, height],
                 ground,
                 Isometry3::wrap(head.inverse() * robot),
-                Isometry3::wrap(observation.camera_to_world.inverse() * head),
+                Isometry3::wrap(observation.frame_camera().camera_to_world.inverse() * head),
             );
-            assert_eq!(observation.camera_matrix, reference);
+            assert_eq!(observation.frame_camera().camera_matrix, reference);
             assert_eq!(observation.ground_to_robot, ground);
         }
 
@@ -614,15 +686,27 @@ pub(crate) mod tests {
         let joints = sample.low_state.serial_motor_states().unwrap().positions();
         let pairs = [
             (
-                sample.kinematics.head.head_to_robot.inner,
+                sample.kinematics.as_ref().unwrap().head.head_to_robot.inner,
                 kinematics::forward::head_to_robot(&joints.head).inner,
             ),
             (
-                sample.kinematics.left_leg.sole_to_robot.inner,
+                sample
+                    .kinematics
+                    .as_ref()
+                    .unwrap()
+                    .left_leg
+                    .sole_to_robot
+                    .inner,
                 kinematics::forward::left_sole_to_robot(&joints.left_leg).inner,
             ),
             (
-                sample.kinematics.right_leg.sole_to_robot.inner,
+                sample
+                    .kinematics
+                    .as_ref()
+                    .unwrap()
+                    .right_leg
+                    .sole_to_robot
+                    .inner,
                 kinematics::forward::right_sole_to_robot(&joints.right_leg).inner,
             ),
         ];
@@ -667,7 +751,7 @@ pub(crate) mod tests {
         let data = model();
         let binding = RobotBinding::new(&data, "").unwrap();
         let observation = binding.observe(&data);
-        let camera = observation.camera_matrix;
+        let camera = &observation.frame_camera().camera_matrix;
         assert_eq!(camera.image_size.inner.as_slice(), &[640.0, 544.0]);
         assert!((camera.field_of_view.y.to_degrees() - 94.0).abs() < 1e-4);
         // Compare the physical MJCF mount with production kinematics and the base

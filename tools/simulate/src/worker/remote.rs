@@ -7,7 +7,7 @@ use crate::{
     exchange::{Input, Recording, Status, Step, StepResult, validate_observation},
     observations::Frame,
     parameters::BallParameters,
-    robot_io::Observation,
+    robot_io::{Observation, SensorDemand},
     robotics::{RobotSettings, Robotics},
     telemetry,
 };
@@ -35,6 +35,7 @@ pub(crate) struct Worker {
     buttons: BodyButtons,
     tick: Option<u64>,
     last_sequence: u64,
+    requested: SensorDemand,
     last_camera: u64,
     last_epoch: u64,
     samples: u64,
@@ -66,7 +67,7 @@ impl Worker {
         held: &Observation,
         cancelled: &AtomicBool,
     ) -> Result<Self> {
-        validate_observation(held).map_err(|error| eyre!(error))?;
+        validate_observation(held, SensorDemand::ALL).map_err(|error| eyre!(error))?;
         let target = Time::from_nanos(target_ns);
         let start = settings.clock.now();
         ensure!(
@@ -142,6 +143,7 @@ impl Worker {
             buttons: BodyButtons::default(),
             tick: None,
             last_sequence: 0,
+            requested: SensorDemand::ALL,
             last_camera: 0,
             last_epoch: 0,
             samples: 0,
@@ -165,6 +167,7 @@ impl Worker {
             .map_err(|error| eyre!(error))?;
         self.tick = Some(tick);
         self.last_sequence = result.control.command_sequence();
+        self.requested = result.sensors;
         Ok(result)
     }
 
@@ -172,7 +175,13 @@ impl Worker {
         let tick = self.tick.ok_or_else(|| eyre!("Worker has not joined"))?;
         let now = self.io.now();
         let advanced = step
-            .validate(tick, now.as_nanos(), self.last_camera, self.last_epoch)
+            .validate(
+                tick,
+                now.as_nanos(),
+                self.last_camera,
+                self.last_epoch,
+                self.requested,
+            )
             .map_err(|error| eyre!(error))?;
         ensure!(!stopped.load(Ordering::Acquire), "Worker stopped");
         self.check()?;
@@ -229,6 +238,7 @@ impl Worker {
         );
         self.tick = Some(step.tick);
         self.last_sequence = result.control.command_sequence();
+        self.requested = result.sensors;
         self.last_epoch = step.epoch;
         self.samples += 1;
         Ok(result)
@@ -248,6 +258,7 @@ impl Worker {
             penalized: self.io.primary.get_latest().as_deref() == Some(&PrimaryState::Penalized),
             away: self.io.away(),
             needs_detections: self.io.needs_detections(),
+            sensors: self.io.sensor_demand(),
             publication_ns,
             estimate_wait_ns,
             wait_ns,

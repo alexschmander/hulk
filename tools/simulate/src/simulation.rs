@@ -487,13 +487,21 @@ impl PhysicsWorker {
                         if running && let Some(referee) = team.referee() {
                             referee.update(&mut world, &members, period)?;
                         }
+                        let frame_due = refresh
+                            || rebuilt
+                            || !ready
+                            || last_frame.is_none_or(|last| {
+                                time.duration_since(last) >= Duration::from_millis(33)
+                            });
                         contacts.update(world.data());
                         observations.extend(members.iter().enumerate().filter_map(
                             |(index, member)| {
+                                let mut demand = member.sensor_demand();
+                                demand.camera |= frame_due;
                                 let mut observation = states
                                     .get(&member.id)?
                                     .binding
-                                    .observe_with_contacts(world.data(), &contacts);
+                                    .observe_with_contacts(world.data(), &contacts, demand);
                                 if !running {
                                     observation.stationary();
                                 }
@@ -506,12 +514,6 @@ impl PhysicsWorker {
                         }
                         #[cfg(feature = "distributed")]
                         barrier.sampled(started.elapsed());
-                        let frame_due = refresh
-                            || rebuilt
-                            || !ready
-                            || last_frame.is_none_or(|last| {
-                                time.duration_since(last) >= Duration::from_millis(33)
-                            });
                         if frame_due {
                             sequence += 1;
                             last_frame = Some(time);

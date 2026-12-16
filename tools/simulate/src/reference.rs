@@ -51,6 +51,50 @@ mod demand_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn body_demand_tracks_the_profile_live_topics_and_wildcard_recorders() {
+        use crate::robot_io::SensorDemand;
+        let ctx = context().await;
+        let node = ctx.create_node("body_demand").build().await.unwrap();
+        let body = BodyReferences::new(&node, Profile::Localization)
+            .await
+            .unwrap();
+        assert_eq!(body.sensor_demand(), SensorDemand::default());
+        let camera = node
+            .subscriber::<TimeWrapper<CameraGeometry>>("ground_truth/camera_geometry")
+            .build()
+            .await
+            .unwrap();
+        matching(&body.camera_geometry.demand, true).await;
+        assert_eq!(
+            body.sensor_demand(),
+            SensorDemand {
+                camera: true,
+                kinematics: false
+            }
+        );
+        drop(camera);
+        matching(&body.camera_geometry.demand, false).await;
+        let all = ctx
+            .session()
+            .declare_subscriber("rt/truth_demand/ground_truth/**")
+            .await
+            .unwrap();
+        matching(&body.kinematics.demand, true).await;
+        matching(&body.camera.demand, true).await;
+        assert_eq!(body.sensor_demand(), SensorDemand::ALL);
+        drop(all);
+        matching(&body.kinematics.demand, false).await;
+        matching(&body.camera.demand, false).await;
+        matching(&body.camera_geometry.demand, false).await;
+        assert_eq!(body.sensor_demand(), SensorDemand::default());
+        drop(body);
+        let synthetic = BodyReferences::new(&node, Profile::MotionBehavior)
+            .await
+            .unwrap();
+        assert_eq!(synthetic.sensor_demand(), SensorDemand::ALL);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn unobserved_truth_does_not_encode_but_production_values_and_times_remain_live() {
         let context = context().await;
         let node = context.create_node("production").build().await.unwrap();
@@ -416,24 +460,35 @@ impl BodyReferences {
             odometry: AnnouncedReference::new(node, "inputs/odometry", profile).await?,
         })
     }
+    pub fn sensor_demand(&self) -> crate::robot_io::SensorDemand {
+        crate::robot_io::SensorDemand {
+            kinematics: self.kinematics.needed(),
+            camera: self.camera.needed() || self.camera_geometry.needed(),
+        }
+    }
+
     pub async fn publish(&self, sample: &Observation, time: Time) -> Result<()> {
-        if self.camera_geometry.needed() {
+        if let Some(camera) = &sample.camera
+            && self.camera_geometry.needed()
+        {
             self.camera_geometry
                 .publish(
                     &TimeWrapper {
                         time,
-                        inner: CameraGeometry::from(&sample.camera_matrix),
+                        inner: CameraGeometry::from(&camera.camera_matrix),
                     },
                     time,
                 )
                 .await?;
         }
-        if self.camera.needed() {
+        if let Some(camera) = &sample.camera
+            && self.camera.needed()
+        {
             self.camera
                 .publish(
                     &TimeWrapper {
                         time,
-                        inner: sample.camera_matrix.clone(),
+                        inner: camera.camera_matrix.clone(),
                     },
                     time,
                 )
@@ -461,12 +516,14 @@ impl BodyReferences {
                 )
                 .await?;
         }
-        if self.kinematics.needed() {
+        if let Some(kinematics) = &sample.kinematics
+            && self.kinematics.needed()
+        {
             self.kinematics
                 .publish(
                     &TimeWrapper {
                         time,
-                        inner: sample.kinematics.clone(),
+                        inner: kinematics.clone(),
                     },
                     time,
                 )

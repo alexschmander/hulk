@@ -509,6 +509,20 @@ uv run --no-project --with jsonschema python tools/simulate/tests/mcp_smoke.py -
 
 Use the MuJoCo/ONNX environment above for both commands. Omit `--render` when EGL is unavailable. The test prints its temporary directory containing logs and inspection artifacts.
 
+## Sensor demand
+
+The simulator computes exact robot kinematics and camera geometry independently
+when the selected profile supplies those topics or a ground-truth subscriber
+needs them. Every camera frame still gets its geometry. Joint and IMU samples
+continue at 500 Hz. The Body State and Localization presets benefit most when
+recording is disabled or restricted to selected topics. Full MCAP recording
+subscribes to ground truth and keeps both measurements active.
+
+In distributed matches the worker requests measurements for the next sample
+in its reply. A new subscription can therefore take one more exchange after
+discovery. A paused match needs to advance or produce a fresh sample before
+the subscriber receives data.
+
 ## MuJoCo threads
 
 Each match uses one physics thread by default. To try parallel constraint solving,

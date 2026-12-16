@@ -83,6 +83,15 @@ impl Member {
         }
         Ok(())
     }
+    pub fn sensor_demand(&self) -> crate::robot_io::SensorDemand {
+        match &self.endpoint {
+            #[cfg(feature = "local")]
+            Endpoint::Local { io, .. } => io.sensor_demand(),
+            #[cfg(feature = "distributed")]
+            Endpoint::Remote(peer) => peer.accepted().sensors,
+        }
+    }
+
     pub fn needs_detections(&self) -> bool {
         match self.endpoint {
             #[cfg(feature = "local")]

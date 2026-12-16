@@ -732,6 +732,10 @@ impl RobotStack {
         })
     }
 
+    pub(crate) fn sensor_demand(&self) -> crate::robot_io::SensorDemand {
+        self.body.sensor_demand()
+    }
+
     pub fn needs_detections(&self) -> bool {
         self.profile.filtering() || self.profile.localization() || self.detection_demand.active()
     }
