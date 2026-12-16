@@ -27,7 +27,8 @@ Cargo output directory.
 For the server set `MUJOCO_DOWNLOAD_DIR` to the MuJoCo cache when building.
 Include `$MUJOCO_DOWNLOAD_DIR/mujoco-3.9.0/lib` in `LD_LIBRARY_PATH` when
 running the unbundled server. Automatic referee dependencies need libclang at
-build time. For a dynamic ONNX Runtime installation set `ORT_LIB_PATH` to its
+build time. On supported hosts the first worker build downloads and caches
+ONNX Runtime automatically. To use a local shared library, set `ORT_LIB_PATH` to its
 library directory and `ORT_PREFER_DYNAMIC_LINK=1` when building the worker.
 Include that library directory in `LD_LIBRARY_PATH` at runtime. Use Git LFS
 to fetch the actual model and mesh files. The [local simulator guide](../README.md)

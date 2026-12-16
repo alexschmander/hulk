@@ -29,5 +29,7 @@ check_graph server 'simulator-protocol mujoco-rs' "$graphics $inference" \
     -p simulate --no-default-features --features physics,distributed
 check_graph robot 'simulator-protocol motion_inference ort' "$graphics bevy mujoco-rs" \
     -p simulate --no-default-features --features robot,distributed
+check_graph twix 'eframe' "$inference simulate mujoco-rs simulator-protocol simulator-ui bevy_render" \
+    -p twix
 check_graph viewer 'simulator-protocol simulator-ui bevy_render' "$inference simulate mujoco-rs" \
     -p twix --features remote-simulator
