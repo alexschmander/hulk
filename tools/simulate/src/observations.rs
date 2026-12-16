@@ -741,7 +741,7 @@ mod tests {
 
     #[test]
     fn scene_geometry_occludes_balls_and_posts_keep_ground_anchors() {
-        use mujoco_rs::prelude::{MjData, MjSpec, MjtGeom};
+        use mujoco_rs::prelude::{MjData, MjSpec, MjtGeomBase};
         let mut data = model();
         let binding = RobotBinding::new(&data, "").unwrap();
         let sample = binding.observe(&data);
@@ -778,7 +778,7 @@ mod tests {
             MjSpec::from_xml(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/k1_robot.xml")).unwrap();
         spec.world_body_mut()
             .add_geom()
-            .with_type(MjtGeom::mjGEOM_BOX)
+            .with_type(MjtGeomBase::mjGEOM_BOX)
             .with_size([0.1; 3])
             .with_pos(occluder.coords.cast::<f64>().into());
         let mut data = MjData::new(Box::new(spec.compile().unwrap()));

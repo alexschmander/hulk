@@ -288,6 +288,21 @@ pub struct PhysicsWorker {
     ready: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<Result<(), String>>>,
 }
+
+// MuJoCo counts additional workers. The physics thread also solves islands.
+fn mujoco_workers() -> Result<i32, String> {
+    const KEY: &str = "HULK_SIMULATOR_MUJOCO_THREADS";
+    let Some(value) = std::env::var_os(KEY) else {
+        return Ok(0);
+    };
+    let threads = value
+        .to_str()
+        .and_then(|v| v.parse::<std::num::NonZeroUsize>().ok())
+        .ok_or_else(|| format!("{KEY} must be a positive integer including the physics thread"))?;
+    let available = thread::available_parallelism().map_or(1, usize::from);
+    Ok((threads.get().min(available) - 1) as i32)
+}
+
 impl PhysicsWorker {
     pub(crate) fn start_team(physics: SharedPhysics, team: crate::team::Team) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
@@ -334,6 +349,7 @@ impl PhysicsWorker {
             let mut timings = (!networked)
                 .then(timing::LocalTiming::from_environment)
                 .flatten();
+            let mujoco_workers = mujoco_workers()?;
             crate::cpu_affinity::physics();
             let mut pacing = Pacing::new();
             let mut states = std::collections::BTreeMap::<crate::RobotId, State>::new();
@@ -356,6 +372,14 @@ impl PhysicsWorker {
                 let mut advanced = false;
                 if let Some(mut world) = physics.try_lock() {
                     physics.apply_edits(&mut world);
+                    // A scene rebuild or robot replacement installs fresh mjData.
+                    // Linux threads inherit the creator's mask, so start helpers
+                    // off the dedicated core before pinning the caller again.
+                    if mujoco_workers > 0 && world.data().ffi().threadpool == 0 {
+                        crate::cpu_affinity::worker();
+                        world.data_mut().set_threadpool(mujoco_workers);
+                        crate::cpu_affinity::physics();
+                    }
                     // Resolve the roster under the same lock as physical handover.
                     let members = team.members();
                     #[cfg(feature = "local")]

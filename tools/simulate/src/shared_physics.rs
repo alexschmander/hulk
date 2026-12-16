@@ -4,7 +4,7 @@ use super::from_mujoco;
 use super::{MujocoWorld, SimulationMode};
 use bevy::prelude::*;
 #[cfg(any(feature = "local", test))]
-use mujoco_rs::prelude::MjtObj;
+use mujoco_rs::prelude::MjtObjBase;
 #[cfg(feature = "distributed")]
 use parking_lot::{Mutex as WorldMutex, MutexGuard};
 #[cfg(any(feature = "local", test))]
@@ -73,7 +73,9 @@ impl PhysicsView {
         let bodies: HashMap<_, _> = (0..data.xpos().len())
             .filter_map(|id| {
                 Some((
-                    data.model().id_to_name(MjtObj::mjOBJ_BODY, id)?.to_owned(),
+                    data.model()
+                        .id_to_name(MjtObjBase::mjOBJ_BODY, id)?
+                        .to_owned(),
                     BodyPose {
                         position: data.xpos()[id],
                         rotation: data.xquat()[id],

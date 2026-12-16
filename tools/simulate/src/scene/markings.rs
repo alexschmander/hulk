@@ -254,11 +254,11 @@ pub fn field_marks_from_field_dimensions(field_dimensions: &FieldDimensions) -> 
 pub(crate) fn mujoco_field(
     dimensions: FieldDimensions,
 ) -> Result<mujoco_rs::prelude::MjSpec, String> {
-    use mujoco_rs::prelude::{MjSpec, MjtGeom, SpecItem};
+    use mujoco_rs::prelude::{MjSpec, MjtGeomBase, SpecItem};
     let mut spec = MjSpec::new();
     let body = spec.world_body_mut().add_body().with_name("field");
     body.add_geom()
-        .with_type(MjtGeom::mjGEOM_BOX)
+        .with_type(MjtGeomBase::mjGEOM_BOX)
         .with_size([
             f64::from(dimensions.length / 2.0 + dimensions.border_strip_width),
             f64::from(dimensions.width / 2.0 + dimensions.border_strip_width),
@@ -273,7 +273,7 @@ pub(crate) fn mujoco_field(
         let dy = b[1] - a[1];
         let angle = dy.atan2(dx) / 2.0;
         body.add_geom()
-            .with_type(MjtGeom::mjGEOM_BOX)
+            .with_type(MjtGeomBase::mjGEOM_BOX)
             .with_size([
                 (dx * dx + dy * dy).sqrt() / 2.0,
                 f64::from(dimensions.line_width) / 2.0,

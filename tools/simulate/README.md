@@ -36,7 +36,7 @@ Vision and microphone processing remain out of scope.
 ## Run
 
 Fetch Git LFS assets, including the K1 meshes and `etc/neural_networks/*.onnx`.
-On supported hosts, the first simulator build downloads and caches MuJoCo 3.9 and a prebuilt ONNX Runtime. Run it with network access.
+On supported hosts, the first simulator build downloads and caches MuJoCo 3.17.0 and a prebuilt ONNX Runtime. Run it with network access.
 The repository development shell supplies its own ONNX Runtime. To use a local shared library outside that shell, set `ORT_LIB_PATH` to its directory and `ORT_PREFER_DYNAMIC_LINK=1` before building. Make that directory available to the runtime loader when launching.
 
 ```sh
@@ -288,7 +288,7 @@ No robotics source changes are required.
 
 ```sh
 export MUJOCO_DOWNLOAD_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/mujoco-rs"
-export LD_LIBRARY_PATH="$MUJOCO_DOWNLOAD_DIR/mujoco-3.9.0/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$MUJOCO_DOWNLOAD_DIR/mujoco-3.17.0/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 cargo test -p simulate --lib
 cargo test -p twix --features simulator --bin twix
 # With ONNX Runtime/models available and no simulator using the GameController ports:
@@ -508,6 +508,30 @@ uv run --no-project --with jsonschema python tools/simulate/tests/mcp_smoke.py -
 ```
 
 Use the MuJoCo/ONNX environment above for both commands. Omit `--render` when EGL is unavailable. The test prints its temporary directory containing logs and inspection artifacts.
+
+## MuJoCo threads
+
+Each match uses one physics thread by default. To try parallel constraint solving,
+set the total thread count on the process that owns the physics world.
+
+```sh
+HULK_SIMULATOR_MUJOCO_THREADS=4 ./twix --simulator
+```
+
+The same setting works with `./simulator-mcp` and `simulator-server`. The value
+includes the physics thread, so four starts three MuJoCo workers. Use a positive
+integer. The simulator caps it at the available parallelism before pinning the
+physics thread. Camera processing and the robot stacks have their own threads.
+
+Independent groups of contacting bodies can be solved in parallel. Waking and
+synchronizing workers can cost more than the time saved, especially with few
+robots. Compare one and four threads on the target machine before increasing
+the count. To measure only the physics step with one, two and ten K1 models,
+use the environment from **Verify** and run the following command.
+
+```sh
+cargo test --locked -p simulate --lib bench_mujoco_threads -- --ignored --nocapture
+```
 
 ## Performance comparison
 

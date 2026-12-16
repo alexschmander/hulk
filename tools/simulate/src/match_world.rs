@@ -14,7 +14,7 @@ use color_eyre::{
     Result,
     eyre::{ensure, eyre},
 };
-use mujoco_rs::prelude::MjtObj;
+use mujoco_rs::prelude::MjtObjBase;
 use simulator_protocol::{
     STEP_NS,
     scene::{
@@ -284,7 +284,7 @@ impl MatchWorld {
         let current = world
             .object_pose(entity)
             .ok_or_else(|| eyre!("Unbound player {id}"))?;
-        let mut data = world.data().try_clone()?;
+        let mut data = world.data().clone();
         RobotBinding::new(&data, &prefix(entity))?.reset_joints(&mut data);
         let mut inspect = |transform| -> Result<Placement> {
             let pose = world
@@ -353,9 +353,7 @@ impl MatchWorld {
             return Err(eyre!("{reason}"));
         }
         ensure!(placement == &checked, "Placement changed, preview it again");
-        world
-            .commit_preview(&data, entity)
-            .map_err(|error| eyre!(error))?;
+        world.commit_preview(data, entity);
         if let Some(referee) = self.team.referee() {
             referee.placed(id, checked.pose);
         }
@@ -369,7 +367,7 @@ fn prefix(entity: Entity) -> String {
 
 fn body_index(data: &Data, entity: Entity, name: &str) -> Result<usize> {
     data.model()
-        .name_to_id(MjtObj::mjOBJ_BODY, &format!("{}{name}", prefix(entity)))
+        .name_to_id(MjtObjBase::mjOBJ_BODY, &format!("{}{name}", prefix(entity)))
         .ok_or_else(|| eyre!("Missing body {name}"))
 }
 

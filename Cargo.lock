@@ -6732,21 +6732,22 @@ dependencies = [
 
 [[package]]
 name = "mujoco-rs"
-version = "5.0.0+mj-3.9.0"
+version = "7.2.0+mj-3.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41caa96c0b5f41a695230a9f54a28a4196b03c4ae90990b3d653a35f729f8c40"
+checksum = "8985b4686324f438798f90c9ae091d651125d8944067a3b313782e398b24e1c9"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
  "flate2",
  "glutin",
+ "log",
  "paste",
  "pkg-config",
  "png",
- "sha2 0.10.9",
+ "sha2 0.11.1",
  "tar",
  "ureq",
- "zip 6.0.0",
+ "zip 8.6.0",
 ]
 
 [[package]]
@@ -11067,6 +11068,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "typed-path"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54ec2755506471f54baf5e4bb5499d8e510cc1caf271270e778a736bd2d7336c"
+
+[[package]]
 name = "typeid"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13220,15 +13227,15 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "6.0.0"
+version = "8.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb2a05c7c36fde6c09b08576c9f7fb4cda705990f73b58fe011abf7dfb24168b"
+checksum = "2d04a6b5381502aa6087c94c669499eb1602eb9c5e8198e534de571f7154809b"
 dependencies = [
- "arbitrary",
  "crc32fast",
  "flate2",
  "indexmap 2.14.2",
  "memchr",
+ "typed-path",
  "zopfli",
 ]
 

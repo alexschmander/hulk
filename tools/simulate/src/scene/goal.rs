@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use mujoco_rs::prelude::{MjSpec, MjtGeom, SpecItem};
+use mujoco_rs::prelude::{MjSpec, MjtGeomBase, SpecItem};
 use simulator_protocol::scene::goal::{GoalDimensions, GoalShape, goal_primitives};
 use types::field_dimensions::FieldDimensions;
 
@@ -56,8 +56,8 @@ pub(crate) fn goal_spec(dimensions: GoalDimensions) -> Result<MjSpec, String> {
         geom.set_name(&format!("part_{index}"))
             .map_err(|error| error.to_string())?;
         geom.with_type(match primitive.kind {
-            GoalShape::Cylinder => MjtGeom::mjGEOM_CYLINDER,
-            GoalShape::Capsule => MjtGeom::mjGEOM_CAPSULE,
+            GoalShape::Cylinder => MjtGeomBase::mjGEOM_CYLINDER,
+            GoalShape::Capsule => MjtGeomBase::mjGEOM_CAPSULE,
         })
         .with_size([primitive.radius, primitive.half_length, 0.0])
         .with_pos(primitive.position)

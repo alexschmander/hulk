@@ -10,7 +10,7 @@ use linear_algebra::Isometry3;
 #[cfg(any(feature = "physics", test))]
 use linear_algebra::vector;
 #[cfg(feature = "physics")]
-use mujoco_rs::prelude::{MjData, MjModel, MjtObj};
+use mujoco_rs::prelude::{MjData, MjModel, MjtObjBase};
 #[cfg(feature = "physics")]
 use nalgebra::{Matrix3, Quaternion, Translation3, UnitQuaternion};
 use projection::camera_matrix::CameraMatrix;
@@ -162,8 +162,8 @@ impl RobotBinding {
         };
         let mut joints = Vec::with_capacity(22);
         for name in JOINTS {
-            let joint = id(MjtObj::mjOBJ_JOINT, name)?;
-            let actuator = id(MjtObj::mjOBJ_ACTUATOR, name)?;
+            let joint = id(MjtObjBase::mjOBJ_JOINT, name)?;
+            let actuator = id(MjtObjBase::mjOBJ_ACTUATOR, name)?;
             ensure!(
                 model.actuator_trnid()[actuator][0] == joint as i32,
                 "actuator {name} targets a different joint"
@@ -175,9 +175,9 @@ impl RobotBinding {
             ));
         }
         let sensor = |name| -> Result<usize> {
-            Ok(model.sensor_adr()[id(MjtObj::mjOBJ_SENSOR, name)?] as usize)
+            Ok(model.sensor_adr()[id(MjtObjBase::mjOBJ_SENSOR, name)?] as usize)
         };
-        let camera = id(MjtObj::mjOBJ_CAMERA, "camera")?;
+        let camera = id(MjtObjBase::mjOBJ_CAMERA, "camera")?;
         let [width, height] = model.cam_resolution()[camera].map(|v| v as f32);
         let fovy = (model.cam_fovy()[camera] as f32).to_radians();
         let focal = height * 0.5 / (fovy * 0.5).tan();
@@ -199,36 +199,36 @@ impl RobotBinding {
         };
         Ok(Self {
             bodies: [
-                id(MjtObj::mjOBJ_BODY, "Head_1")?,
-                id(MjtObj::mjOBJ_BODY, "Head_2")?,
-                id(MjtObj::mjOBJ_BODY, "Left_Arm_1")?,
-                id(MjtObj::mjOBJ_BODY, "Left_Arm_2")?,
-                id(MjtObj::mjOBJ_BODY, "Left_Arm_3")?,
-                id(MjtObj::mjOBJ_BODY, "left_hand_link")?,
-                id(MjtObj::mjOBJ_BODY, "Right_Arm_1")?,
-                id(MjtObj::mjOBJ_BODY, "Right_Arm_2")?,
-                id(MjtObj::mjOBJ_BODY, "Right_Arm_3")?,
-                id(MjtObj::mjOBJ_BODY, "right_hand_link")?,
-                id(MjtObj::mjOBJ_BODY, "Left_Hip_Pitch")?,
-                id(MjtObj::mjOBJ_BODY, "Left_Hip_Roll")?,
-                id(MjtObj::mjOBJ_BODY, "Left_Hip_Yaw")?,
-                id(MjtObj::mjOBJ_BODY, "Left_Shank")?,
-                id(MjtObj::mjOBJ_BODY, "Left_Ankle_Cross")?,
-                id(MjtObj::mjOBJ_BODY, "left_foot_link")?,
-                id(MjtObj::mjOBJ_BODY, "Right_Hip_Pitch")?,
-                id(MjtObj::mjOBJ_BODY, "Right_Hip_Roll")?,
-                id(MjtObj::mjOBJ_BODY, "Right_Hip_Yaw")?,
-                id(MjtObj::mjOBJ_BODY, "Right_Shank")?,
-                id(MjtObj::mjOBJ_BODY, "Right_Ankle_Cross")?,
-                id(MjtObj::mjOBJ_BODY, "right_foot_link")?,
+                id(MjtObjBase::mjOBJ_BODY, "Head_1")?,
+                id(MjtObjBase::mjOBJ_BODY, "Head_2")?,
+                id(MjtObjBase::mjOBJ_BODY, "Left_Arm_1")?,
+                id(MjtObjBase::mjOBJ_BODY, "Left_Arm_2")?,
+                id(MjtObjBase::mjOBJ_BODY, "Left_Arm_3")?,
+                id(MjtObjBase::mjOBJ_BODY, "left_hand_link")?,
+                id(MjtObjBase::mjOBJ_BODY, "Right_Arm_1")?,
+                id(MjtObjBase::mjOBJ_BODY, "Right_Arm_2")?,
+                id(MjtObjBase::mjOBJ_BODY, "Right_Arm_3")?,
+                id(MjtObjBase::mjOBJ_BODY, "right_hand_link")?,
+                id(MjtObjBase::mjOBJ_BODY, "Left_Hip_Pitch")?,
+                id(MjtObjBase::mjOBJ_BODY, "Left_Hip_Roll")?,
+                id(MjtObjBase::mjOBJ_BODY, "Left_Hip_Yaw")?,
+                id(MjtObjBase::mjOBJ_BODY, "Left_Shank")?,
+                id(MjtObjBase::mjOBJ_BODY, "Left_Ankle_Cross")?,
+                id(MjtObjBase::mjOBJ_BODY, "left_foot_link")?,
+                id(MjtObjBase::mjOBJ_BODY, "Right_Hip_Pitch")?,
+                id(MjtObjBase::mjOBJ_BODY, "Right_Hip_Roll")?,
+                id(MjtObjBase::mjOBJ_BODY, "Right_Hip_Yaw")?,
+                id(MjtObjBase::mjOBJ_BODY, "Right_Shank")?,
+                id(MjtObjBase::mjOBJ_BODY, "Right_Ankle_Cross")?,
+                id(MjtObjBase::mjOBJ_BODY, "right_foot_link")?,
             ],
             joints,
-            trunk: id(MjtObj::mjOBJ_BODY, "Trunk")?,
-            root_velocity: model.jnt_dofadr()[id(MjtObj::mjOBJ_JOINT, "world_joint")?] as usize,
-            head: id(MjtObj::mjOBJ_BODY, "Head_2")?,
+            trunk: id(MjtObjBase::mjOBJ_BODY, "Trunk")?,
+            root_velocity: model.jnt_dofadr()[id(MjtObjBase::mjOBJ_JOINT, "world_joint")?] as usize,
+            head: id(MjtObjBase::mjOBJ_BODY, "Head_2")?,
             feet: [
-                id(MjtObj::mjOBJ_BODY, "left_foot_link")?,
-                id(MjtObj::mjOBJ_BODY, "right_foot_link")?,
+                id(MjtObjBase::mjOBJ_BODY, "left_foot_link")?,
+                id(MjtObjBase::mjOBJ_BODY, "right_foot_link")?,
             ],
             camera,
             camera_matrix,
@@ -524,11 +524,11 @@ pub(crate) mod tests {
         data.forward();
         let first = data
             .model()
-            .name_to_id(MjtObj::mjOBJ_BODY, "first")
+            .name_to_id(MjtObjBase::mjOBJ_BODY, "first")
             .unwrap();
         let second = data
             .model()
-            .name_to_id(MjtObj::mjOBJ_BODY, "second")
+            .name_to_id(MjtObjBase::mjOBJ_BODY, "second")
             .unwrap();
         let mut contacts = GroundContacts::default();
         contacts.update(&data);

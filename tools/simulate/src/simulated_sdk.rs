@@ -436,7 +436,7 @@ mod tests {
     }
 
     #[cfg(feature = "physics")]
-    use mujoco_rs::prelude::{MjData, MjSpec, MjtGeom, MjtObj};
+    use mujoco_rs::prelude::{MjData, MjSpec, MjtGeomBase, MjtObjBase};
     #[cfg(feature = "physics")]
     use ros_z::parameter::NodeParametersExt;
     use ros_z::prelude::ContextBuilder;
@@ -837,7 +837,7 @@ mod tests {
             MjSpec::from_xml(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/k1_robot.xml")).unwrap();
         spec.world_body_mut()
             .add_geom()
-            .with_type(MjtGeom::mjGEOM_PLANE)
+            .with_type(MjtGeomBase::mjGEOM_PLANE)
             .with_size([0.0, 0.0, 0.01]);
         let mut data = MjData::new(Box::new(spec.compile().unwrap()));
         data.forward();
@@ -853,13 +853,13 @@ mod tests {
         let mut control = Control::default();
         let joint = data
             .model()
-            .name_to_id(MjtObj::mjOBJ_JOINT, "AAHead_yaw")
+            .name_to_id(MjtObjBase::mjOBJ_JOINT, "AAHead_yaw")
             .unwrap();
         let q = data.model().jnt_qposadr()[joint] as usize;
         let v = data.model().jnt_dofadr()[joint] as usize;
         let actuator = data
             .model()
-            .name_to_id(MjtObj::mjOBJ_ACTUATOR, "AAHead_yaw")
+            .name_to_id(MjtObjBase::mjOBJ_ACTUATOR, "AAHead_yaw")
             .unwrap();
         data.qpos_mut()[q] = 0.5;
         control.change_mode(RobotMode::Custom);
@@ -901,7 +901,7 @@ mod tests {
         let mut control = Control::default();
         let joint = data
             .model()
-            .name_to_id(MjtObj::mjOBJ_JOINT, "AAHead_yaw")
+            .name_to_id(MjtObjBase::mjOBJ_JOINT, "AAHead_yaw")
             .unwrap();
         let q = data.model().jnt_qposadr()[joint] as usize;
         data.qpos_mut()[q] = 0.6;

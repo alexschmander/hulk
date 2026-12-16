@@ -1,16 +1,12 @@
-use std::{
-    collections::HashMap,
-    f32::consts::FRAC_PI_2,
-    ffi::{CStr, CString},
-    path::PathBuf,
-    ptr,
-    sync::Arc,
-};
+use std::{collections::HashMap, f32::consts::FRAC_PI_2, ffi::CStr, path::PathBuf, ptr, sync::Arc};
 
 use bevy::{platform::cell::SyncCell, prelude::*};
 use mujoco_rs::{
-    mujoco_c::{mj_recompile, mjData, mjModel, mjSpec, mjs_attach, mjs_getError, mjs_setDeepCopy},
-    prelude::{MjData, MjModel, MjSpec, MjtGeom, MjtObj, SpecItem},
+    mujoco_c::{mj_recompile, mjData, mjModel, mjSpec, mjs_getError},
+    prelude::{
+        Attach, MjData, MjModel, MjSpec, MjtGeomBase, MjtObjBase, SpecElement, SpecItem, SpecObject,
+    },
+    wrappers::mj_editing::SendableSpec,
 };
 
 type MjcfFactory = Arc<dyn Fn() -> Result<MjSpec, String> + Send + Sync>;
@@ -148,7 +144,7 @@ pub struct MujocoWorld {
     evaluated_time: f64,
     #[cfg(feature = "distributed")]
     prepared: bool,
-    spec: SyncCell<MjSpec>,
+    spec: SyncCell<Option<SendableSpec>>,
     data: Option<MjData<Box<MjModel>>>,
     objects: HashMap<Entity, ObjectBinding>,
     shared_meshes: HashMap<(PathBuf, String), String>,
@@ -173,7 +169,8 @@ impl Default for MujocoWorld {
             evaluated_time: 0.0,
             #[cfg(feature = "distributed")]
             prepared: false,
-            spec: SyncCell::new(spec),
+            // SAFETY: new_spec creates an independent world with no attachments.
+            spec: SyncCell::new(Some(unsafe { spec.into_sendable() })),
             data: Some(MjData::new(Box::new(model))),
             objects: HashMap::new(),
             shared_meshes: HashMap::new(),
@@ -316,6 +313,16 @@ impl MujocoWorld {
         }
     }
 
+    fn edit_spec<R>(&mut self, edit: impl FnOnce(&mut MjSpec, &mut Self) -> R) -> R {
+        let mut spec = self.spec.get().take().expect("nested model edit").take();
+        let result = edit(&mut spec, self);
+        // SAFETY: world edits attach only freshly constructed children, which
+        // are dropped before returning. No other spec shares these elements,
+        // and no user pointers or element handles escape an edit.
+        *self.spec.get() = Some(unsafe { spec.into_sendable() });
+        result
+    }
+
     fn add_object(&mut self, entity: Entity, object: &MjcfObject) -> Result<(), String> {
         if self.objects.contains_key(&entity) {
             return Err(format!("physics object {entity:?} already exists"));
@@ -330,10 +337,13 @@ impl MujocoWorld {
         } else {
             Vec::new()
         };
-        attach_mjcf(self.spec.get(), entity, child, &object.root_body)?;
-        if let Some(source) = &object.mesh_source {
-            self.share_meshes(entity, source, meshes)?;
-        }
+        self.edit_spec(|spec, world| {
+            attach_mjcf(spec, entity, child, &object.root_body)?;
+            if let Some(source) = &object.mesh_source {
+                world.share_meshes(spec, entity, source, meshes)?;
+            }
+            Ok::<_, String>(())
+        })?;
         if object.root_body == "Trunk" {
             self.robots.push(entity);
         }
@@ -370,11 +380,11 @@ impl MujocoWorld {
     // collision pass. Procedural factories retain independent assets.
     fn share_meshes(
         &mut self,
+        spec: &mut MjSpec,
         entity: Entity,
         source: &std::path::Path,
         meshes: Vec<String>,
     ) -> Result<(), String> {
-        let spec = self.spec.get();
         let mut aliases = HashMap::new();
         let mut duplicates = Vec::new();
         for name in meshes {
@@ -404,10 +414,10 @@ impl MujocoWorld {
             }
         }
         for name in duplicates {
-            let mesh = spec.mesh_mut(&name).unwrap().element_mut_pointer();
+            let mesh = spec.mesh_mut(&name).unwrap();
             // The spec owns this element; all geometry references were replaced
             // above and no Rust borrow of the mesh survives this deletion.
-            unsafe { spec.delete_element(mesh) }.map_err(|e| e.to_string())?;
+            unsafe { mesh.delete() }.map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -423,12 +433,14 @@ impl MujocoWorld {
         let Some(binding) = self.objects.get(&entity) else {
             return Ok(false);
         };
-        let spec = self.spec.get();
-        let element = spec
-            .body_mut(&binding.root_body)
-            .ok_or_else(|| format!("MuJoCo body {:?} does not exist", binding.root_body))?
-            .element_mut_pointer();
-        unsafe { spec.delete_element(element) }.map_err(|error| error.to_string())?;
+        let root = binding.root_body.clone();
+        self.edit_spec(|spec, _| {
+            let body = spec
+                .body_mut(&root)
+                .ok_or_else(|| format!("MuJoCo body {root:?} does not exist"))?;
+            // SAFETY: this is a fresh lookup and no subtree handles are retained.
+            unsafe { body.delete() }.map_err(|error| error.to_string())
+        })?;
         self.objects.remove(&entity);
         self.balls.retain(|ball| *ball != entity);
         self.robots.retain(|robot| *robot != entity);
@@ -540,7 +552,7 @@ impl MujocoWorld {
             PoseTarget::MocapBody(body) => {
                 let body_id = data
                     .model()
-                    .name_to_id(MjtObj::mjOBJ_BODY, body)
+                    .name_to_id(MjtObjBase::mjOBJ_BODY, body)
                     .ok_or_else(|| format!("MuJoCo body {body:?} does not exist"))?;
                 let mocap_id = usize::try_from(data.model().body_mocapid()[body_id])
                     .map_err(|_| format!("MuJoCo body {body:?} is not a mocap body"))?;
@@ -597,15 +609,11 @@ impl MujocoWorld {
 
     /// The caller stages, validates and commits under one world lock.
     #[cfg(feature = "distributed")]
-    pub(crate) fn commit_preview(
-        &mut self,
-        data: &MjData<Box<MjModel>>,
-        entity: Entity,
-    ) -> Result<(), String> {
-        data.copy_to(self.data_mut())
-            .map_err(|error| error.to_string())?;
+    pub(crate) fn commit_preview(&mut self, data: MjData<Box<MjModel>>, entity: Entity) {
+        // The preview owns a clone of this exact model. Swap it in so dropping
+        // the old data releases its pool (mj_copyData clears the pool pointer).
+        *self.data_mut() = data;
         self.mark_placement(entity);
-        Ok(())
     }
 
     #[cfg(test)]
@@ -615,7 +623,7 @@ impl MujocoWorld {
 
     fn minimum_z(data: &MjData<Box<MjModel>>, binding: &ObjectBinding) -> Option<f64> {
         let model = data.model();
-        let root = model.name_to_id(MjtObj::mjOBJ_BODY, &binding.root_body)?;
+        let root = model.name_to_id(MjtObjBase::mjOBJ_BODY, &binding.root_body)?;
         let parents = model.body_parentid();
 
         model
@@ -648,25 +656,26 @@ impl MujocoWorld {
     }
 
     fn recompile(&mut self) {
-        let result = unsafe {
-            let data = self.data.as_mut().expect("MuJoCo data should exist");
-            let model = data.model_mut().ffi_mut() as *mut mjModel;
-            let data = data.ffi_mut() as *mut mjData;
-            let spec = self.spec.get().ffi_mut() as *mut mjSpec;
-            mj_recompile(spec, ptr::null(), model, data)
-        };
-
-        if result != 0 {
-            std::mem::forget(self.data.take().expect("MuJoCo data should exist"));
-            let error = unsafe { mjs_getError(self.spec.get().ffi_mut()) };
-            let message = if error.is_null() {
-                "unknown error".into()
-            } else {
-                unsafe { CStr::from_ptr(error) }.to_string_lossy()
+        // mj_recompile reinitializes the contents of mjData in place.
+        self.data_mut().set_threadpool(0);
+        self.edit_spec(|spec, world| {
+            let result = unsafe {
+                let data = world.data_mut();
+                let model = data.model_mut().ffi_mut() as *mut mjModel;
+                let data = data.ffi_mut() as *mut mjData;
+                mj_recompile(spec.ffi_mut() as *mut mjSpec, ptr::null(), model, data)
             };
-            panic!("MuJoCo model compilation failed: {message}");
-        }
-
+            if result != 0 {
+                std::mem::forget(world.data.take().expect("MuJoCo data should exist"));
+                let error = unsafe { mjs_getError(spec.ffi_mut()) };
+                let message = if error.is_null() {
+                    "unknown error".into()
+                } else {
+                    unsafe { CStr::from_ptr(error) }.to_string_lossy()
+                };
+                panic!("MuJoCo model compilation failed: {message}");
+            }
+        });
         self.forward();
     }
 }
@@ -789,14 +798,11 @@ fn sync_bodies(
 
 fn new_spec() -> MjSpec {
     let mut spec = MjSpec::new();
-    unsafe {
-        assert_eq!(mjs_setDeepCopy(spec.ffi_mut(), 1), 0);
-    }
     let world = spec.world_body_mut();
     world
         .add_geom()
         .with_name("ground")
-        .with_type(MjtGeom::mjGEOM_PLANE)
+        .with_type(MjtGeomBase::mjGEOM_PLANE)
         .with_size([0.0, 0.0, 0.01]);
     world
         .add_frame()
@@ -811,30 +817,16 @@ fn attach_mjcf(
     mut child: MjSpec,
     root_body: &str,
 ) -> Result<(), String> {
-    let prefix = CString::new(format!("object_{}_", entity.to_bits()))
-        .expect("generated prefix has no null byte");
+    let prefix = format!("object_{}_", entity.to_bits());
     let parent = spec
         .frame_mut("object_attachments")
-        .expect("attachment frame should exist")
-        .element_mut_pointer();
+        .expect("attachment frame should exist");
     let child = child
         .body_mut(root_body)
-        .ok_or_else(|| format!("MJCF root body {root_body:?} does not exist"))?
-        .element_mut_pointer();
-    let attached = unsafe { mjs_attach(parent, child, prefix.as_ptr(), c"".as_ptr()) };
-
-    if attached.is_null() {
-        let error = unsafe { mjs_getError(spec.ffi_mut()) };
-        return Err(if error.is_null() {
-            "failed to attach MJCF".to_owned()
-        } else {
-            unsafe { CStr::from_ptr(error) }
-                .to_string_lossy()
-                .into_owned()
-        });
-    }
-
-    Ok(())
+        .ok_or_else(|| format!("MJCF root body {root_body:?} does not exist"))?;
+    parent
+        .attach_by_deep_copy(child, &prefix, "")
+        .map_err(|e| e.to_string())
 }
 
 fn qualified_name(entity: Entity, name: &str) -> String {
@@ -943,6 +935,66 @@ mod tests {
                 .unwrap();
         }
         world
+    }
+
+    #[test]
+    fn parallel_islands_preserve_motion_and_release_workers_on_rebuild() {
+        let mut entities = World::new();
+        let ids = [entities.spawn_empty().id(), entities.spawn_empty().id()];
+        let mut world = mesh_test_world(&ids, true);
+        let mut serial = world.data().clone();
+        world.data_mut().set_threadpool(1);
+        assert_ne!(world.data().ffi().threadpool, 0);
+        for _ in 0..100 {
+            world.prepare_step(|_| Ok(())).unwrap();
+            world.integrate();
+            serial.step();
+            for (parallel, reference) in world.data().qpos().iter().zip(serial.qpos()) {
+                assert!((parallel - reference).abs() < 1e-10);
+            }
+        }
+        assert!(world.data().ffi().nisland >= 2);
+        world.remove_object(ids[1]).unwrap();
+        world.recompile();
+        assert_eq!(world.data().ffi().threadpool, 0);
+        world.data_mut().step();
+    }
+
+    /// Measures the split step alone, without robot code, network or rendering.
+    #[test]
+    #[ignore = "manual MuJoCo timing comparison"]
+    fn bench_mujoco_threads() {
+        use std::time::Instant;
+
+        let mut entities = World::new();
+        let ids: Vec<_> = (0..10).map(|_| entities.spawn_empty().id()).collect();
+        let available = std::thread::available_parallelism().map_or(1, usize::from);
+        for count in [1, 2, 10] {
+            let mut world = mesh_test_world(&ids[..count], true);
+            let initial = world.data().clone();
+            for threads in [1, 2, 4, 8, 16, 32].into_iter().filter(|n| *n <= available) {
+                let mut trials = [0.0; 5];
+                for elapsed in &mut trials {
+                    *world.data_mut() = initial.clone();
+                    world.data_mut().set_threadpool(threads as i32 - 1);
+                    let mut advance = |steps| {
+                        for _ in 0..steps {
+                            world.prepare_step(|_| Ok(())).unwrap();
+                            world.integrate();
+                        }
+                    };
+                    advance(100);
+                    let start = Instant::now();
+                    advance(500);
+                    *elapsed = start.elapsed().as_secs_f64() * 1e6 / 500.;
+                }
+                trials.sort_by(f64::total_cmp);
+                eprintln!(
+                    "{count} robots, {threads} threads: {:.1} µs/step (median)",
+                    trials[2]
+                );
+            }
+        }
     }
 
     #[test]
@@ -1315,7 +1367,7 @@ mod tests {
             joint.qvel[0] = -0.8;
             let actuator = data
                 .model()
-                .name_to_id(MjtObj::mjOBJ_ACTUATOR, &robot_joint)
+                .name_to_id(MjtObjBase::mjOBJ_ACTUATOR, &robot_joint)
                 .unwrap();
             data.ctrl_mut()[actuator] = 3.25;
             data.set_time(12.5);
@@ -1353,7 +1405,7 @@ mod tests {
         let robot_joint = data.joint(&robot_name).unwrap().view(data);
         let actuator = data
             .model()
-            .name_to_id(MjtObj::mjOBJ_ACTUATOR, &robot_name)
+            .name_to_id(MjtObjBase::mjOBJ_ACTUATOR, &robot_name)
             .unwrap();
 
         State {

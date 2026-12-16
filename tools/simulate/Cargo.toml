@@ -145,8 +145,8 @@ message_filter = { optional = true, workspace = true }
 message_handler = { optional = true, workspace = true }
 motion = { optional = true, workspace = true }
 motion_inference = { optional = true, workspace = true }
-mujoco-rs = { optional = true, version = "5.0.0", features = [
-  "auto-download-mujoco",
+mujoco-rs = { optional = true, version = "=7.2.0", features = [
+  "download-dynamic-mujoco",
 ] }
 nalgebra = { workspace = true }
 obstacle_filter = { optional = true, workspace = true }

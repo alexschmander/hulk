@@ -20,12 +20,12 @@ Cargo output directory.
 
 | Host | Needed at runtime | Build command |
 | --- | --- | --- |
-| Simulation server | MuJoCo 3.9.0, K1 collision model, parameters | `cargo build --release --locked -p simulate --no-default-features --features physics,distributed --bin simulator-server` |
+| Simulation server | MuJoCo 3.17.0, K1 collision model, parameters | `cargo build --release --locked -p simulate --no-default-features --features physics,distributed --bin simulator-server` |
 | Compute host or one development player | CPU ONNX Runtime, K1 motion ONNX models, parameters | `cargo build --release --locked -p simulate --no-default-features --features robot,distributed --bin simulator-robot` |
 | Laptop viewer | Desktop and a WGPU graphics adapter | `cargo build --release --locked -p twix --features remote-simulator --bin twix` |
 
 For the server set `MUJOCO_DOWNLOAD_DIR` to the MuJoCo cache when building.
-Include `$MUJOCO_DOWNLOAD_DIR/mujoco-3.9.0/lib` in `LD_LIBRARY_PATH` when
+Include `$MUJOCO_DOWNLOAD_DIR/mujoco-3.17.0/lib` in `LD_LIBRARY_PATH` when
 running the unbundled server. Automatic referee dependencies need libclang at
 build time. On supported hosts the first worker build downloads and caches
 ONNX Runtime automatically. To use a local shared library, set `ORT_LIB_PATH` to its
@@ -37,6 +37,10 @@ covers the repository development environment.
 Unset `ROS_Z_NAMESPACE`, `ROS_Z_ROUTER`, `ZENOH_CONFIG`,
 `ZENOH_CONFIG_OVERRIDE`, `ZENOH_ROUTER` and `ZENOH_LISTEN` in every role.
 The match configures its own router, endpoints and scopes.
+
+To tune [MuJoCo threads](../README.md#mujoco-threads), set
+`HULK_SIMULATOR_MUJOCO_THREADS` on the server. It defaults to one. The remote
+viewer and robot workers do not run MuJoCo.
 
 ## Try it on one host
 

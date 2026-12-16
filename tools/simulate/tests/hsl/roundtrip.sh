@@ -26,7 +26,7 @@ else
     echo "Distributed roundtrip artifacts in $HSL_EXCHANGE"
 fi
 export MUJOCO_DOWNLOAD_DIR="${MUJOCO_DOWNLOAD_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mujoco-rs}"
-export LD_LIBRARY_PATH="$MUJOCO_DOWNLOAD_DIR/mujoco-3.9.0/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$MUJOCO_DOWNLOAD_DIR/mujoco-3.17.0/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 python3 - "$root" <<'PY'
 import json, os, pathlib, sys
 root = pathlib.Path(sys.argv[1])

@@ -1,5 +1,7 @@
 use std::{env, path::PathBuf};
 
+const MUJOCO_VERSION: &str = "3.17.0";
+
 fn main() {
     for name in [
         "MUJOCO_STATIC_LINK_DIR",
@@ -25,13 +27,13 @@ fn main() {
     let directories = if let Some(directory) = env::var_os("MUJOCO_DYNAMIC_LINK_DIR") {
         vec![PathBuf::from(directory)]
     } else if let Ok(library) = pkg_config::Config::new()
-        .exactly_version("3.9.0")
+        .exactly_version(MUJOCO_VERSION)
         .cargo_metadata(false)
         .probe("mujoco")
     {
         library.link_paths
     } else if let Some(directory) = env::var_os("MUJOCO_DOWNLOAD_DIR") {
-        vec![PathBuf::from(directory).join("mujoco-3.9.0/lib")]
+        vec![PathBuf::from(directory).join(format!("mujoco-{MUJOCO_VERSION}/lib"))]
     } else {
         Vec::new()
     };

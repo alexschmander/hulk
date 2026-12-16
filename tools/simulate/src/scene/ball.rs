@@ -1,6 +1,6 @@
 use crate::{bevy_mujoco::MjcfObject, parameters::BallParameters};
 use bevy::prelude::Component;
-use mujoco_rs::prelude::{MjSpec, MjtGeom, MjtJoint, SpecItem};
+use mujoco_rs::prelude::{MjSpec, MjtGeomBase, MjtJoint, SpecItem};
 
 #[cfg(feature = "local")]
 mod visual;
@@ -34,7 +34,7 @@ pub(crate) fn ball_spec(radius: f64, parameters: &BallParameters) -> Result<MjSp
 
     let geom = body.add_geom();
     geom.set_name("ball").map_err(|error| error.to_string())?;
-    geom.with_type(MjtGeom::mjGEOM_SPHERE)
+    geom.with_type(MjtGeomBase::mjGEOM_SPHERE)
         .with_size([radius, 0.0, 0.0])
         .with_mass(parameters.mass as f64)
         .with_friction(parameters.friction.map(f64::from))

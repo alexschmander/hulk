@@ -1,7 +1,7 @@
 use super::{Ball, Engine, Robot, Snapshot, engine::Effect};
 use crate::{RobotId, bevy_mujoco::MujocoWorld, team::Member};
 use bevy::prelude::*;
-use mujoco_rs::prelude::MjtObj;
+use mujoco_rs::prelude::MjtObjBase;
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
@@ -32,12 +32,12 @@ impl Observer {
                 continue;
             };
             let prefix = format!("object_{}_", entity.to_bits());
-            let Some(trunk) = model.name_to_id(MjtObj::mjOBJ_BODY, &format!("{prefix}Trunk"))
+            let Some(trunk) = model.name_to_id(MjtObjBase::mjOBJ_BODY, &format!("{prefix}Trunk"))
             else {
                 continue;
             };
             let Some(joint) =
-                model.name_to_id(MjtObj::mjOBJ_JOINT, &format!("{prefix}world_joint"))
+                model.name_to_id(MjtObjBase::mjOBJ_JOINT, &format!("{prefix}world_joint"))
             else {
                 continue;
             };
@@ -53,7 +53,7 @@ impl Observer {
             .collect();
         self.ball = world.balls.first().and_then(|&entity| {
             let body = model.name_to_id(
-                MjtObj::mjOBJ_BODY,
+                MjtObjBase::mjOBJ_BODY,
                 &format!("object_{}_ball", entity.to_bits()),
             )?;
             Some((entity, body))
