@@ -7,8 +7,10 @@ Use a trusted wired LAN. The match service and the advertised Zenoh router must 
 From a checkout, run `./twix --manage-simulator` or choose **Settings → Manage simulator…**
 in remote-enabled Twix. Configure a [dedicated remote workspace](../simulate/distributed/README.md#manage-a-match-from-a-checkout)
 first. Deployment mirrors your checkout and deletes remote-only source files.
-The manager invokes `./simulator` from that checkout. A standalone viewer
-can still attach without having a checkout or SSH access.
+Twix calls the [Rust manager](../simulator/src/lib.rs) directly, sharing
+the scenario and deployment code with `./simulator`. Builds and process
+launches on remote hosts use `scripts/remote_workspace`. A standalone
+viewer can still attach without having a checkout or SSH access.
 
 1. Choose a scenario under **Presets**, or enter a local TOML path and click **Load**.
    In **Match**, select player numbers, a common profile, field, referee and
@@ -110,11 +112,12 @@ target/debug/simulator-robot --server sim.lan:7600 --robot /hulks/3 --replace "$
 
 ## Verify the viewer
 
-The remote tests include a local preset round trip through the checkout's
-`./simulator` CLI and require Python 3.11 or newer.
+The remote tests include a local preset round trip through the Rust manager
+in a directory without a CLI executable.
 
 ```sh
 cargo test --locked -p simulator-ui
+cargo test --locked -p simulator-manager -p simulator-protocol
 cargo test --locked -p twix --features remote-simulator --bin twix
 cargo test --locked -p egui_bevy --lib
 # On a machine with a WGPU adapter, including a software Vulkan adapter

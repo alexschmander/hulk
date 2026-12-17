@@ -95,6 +95,7 @@ members = [
   "tools/pepsi",
   "tools/robot_logs",
   "tools/simulate",
+  "tools/simulator",
   "tools/tensorrt-compile",
   "tools/twix",
   "tools/widget_gallery",
@@ -269,6 +270,7 @@ simba = "0.9.0"
 simulate = { path = "tools/simulate" }
 simulation_message = { path = "crates/simulation_message" }
 simulator-protocol = { path = "crates/simulator-protocol" }
+simulator-manager = { path = "tools/simulator" }
 simulator-ui = { path = "crates/simulator-ui" }
 smallvec = "1.14.0"
 socket2 = { version = "0.6.4", features = ["all"] }

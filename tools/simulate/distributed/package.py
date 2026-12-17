@@ -173,6 +173,9 @@ def main() -> None:
                 temp / role,
                 bundle=not args.system_libraries,
             )
+        helper = args.bin_dir / "simulator-host"
+        if helper.is_file() and (temp / "robot").is_dir():
+            shutil.copy2(helper, temp / "simulator-host")
         os.rename(temp, output)
     print(f"Installed in {output}")
 

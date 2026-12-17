@@ -3,15 +3,13 @@
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 import unittest.mock
 import uuid
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from manager.client import Client, CommandError, aligned, players, robots
+from match_client import Client, CommandError, aligned, players, robots
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -176,6 +174,45 @@ class ManagerTest(unittest.TestCase):
             self.assertEqual(len(trace.read_text().splitlines()), 1)
             self.assertIn("test@fake", trace.read_text())
 
+    def test_workspace_ignores_shell_cd_and_explains_missing_match(
+        self,
+    ) -> None:
+        """A customized login shell must not redirect a missing workspace."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ssh = root / "ssh"
+            ssh.write_text(
+                "#!/bin/bash\nset -e\n"
+                'cd "$TEST_HOME"\n'
+                'cd() { echo "zoxide: no match found" >&2; return 1; }\n'
+                'shift 4\neval "$*"\n'
+            )
+            ssh.chmod(0o755)
+            with unittest.mock.patch.dict(
+                os.environ,
+                {
+                    "TEST_HOME": folder,
+                    "PATH": folder + os.pathsep + os.environ["PATH"],
+                    "REMOTE_WORKSPACE": "remote-compiler:hulk-simulator",
+                },
+            ):
+                failed = self.cli("deploy", ok=False)
+                self.assertNotIn("zoxide", failed.stderr)
+                self.assertIn("./simulator start", failed.stderr)
+                helper = root / "hulk-simulator/tools/simulator/host"
+                helper.parent.mkdir(parents=True)
+                helper.write_text(
+                    "#!/bin/sh\n"
+                    'test "$1" = status || exit 1\n'
+                    'echo \'{"phase":"Stopped"}\'\n'
+                )
+                helper.chmod(0o755)
+                status = self.cli("status")
+                self.assertEqual(json.loads(status.stdout)["phase"], "Stopped")
+                failed = self.cli("deploy", ok=False)
+                self.assertIn("No running managed match", failed.stderr)
+                self.assertIn("./simulator start", failed.stderr)
+
     @unittest.skipUnless(
         os.environ.get("SIMULATOR_TEST_PACKAGE"),
         "requires packaged simulator roles",
@@ -312,26 +349,31 @@ class ManagerTest(unittest.TestCase):
                 frame["scene"]["balls"][0]["pose"]["position_m"][:2], [1, 0]
             )
             viewer.advance(5)
-            sentinel = root / "server/sentinel"
-            sentinel.write_text("status must not sync")
-            status = json.loads(self.cli("status").stdout)
-            self.assertEqual(status["tick"], 5)
-            self.assertTrue(sentinel.exists())
-            viewer.advance(1)
-            bad = root / "bad.toml"
-            bad.write_text(
-                preset.read_text()
-                + "\n[reference]\n"
-                + f'binary = "{"0" * 64}"\nmodels = "{"0" * 64}"\n'
-            )
-            self.cli(
-                "restart",
-                "--scenario",
-                str(bad),
-                "--package",
-                package,
-                ok=False,
-            )
+            viewer.send("Release")
+        # A concurrent Cargo build can take longer than the viewer idle
+        # timeout. Reconnect after CLI operations and verify session identity.
+        sentinel = root / "server/sentinel"
+        sentinel.write_text("status must not sync")
+        status = json.loads(self.cli("status").stdout)
+        self.assertEqual(status["tick"], 5)
+        self.assertTrue(sentinel.exists())
+        bad = root / "bad.toml"
+        bad.write_text(
+            preset.read_text()
+            + "\n[reference]\n"
+            + f'binary = "{"0" * 64}"\nmodels = "{"0" * 64}"\n'
+        )
+        self.cli(
+            "restart",
+            "--scenario",
+            str(bad),
+            "--package",
+            package,
+            ok=False,
+        )
+        with Client(managed["server"]) as viewer:
+            self.assertEqual(viewer.session, session)
+            self.assertEqual(viewer.ready()["tick"], 5)
             viewer.advance(1)
             self.cancel_partial_deployment(viewer, package, root)
             if viewer.last["scene"]["referee"]["next"] == "kickoff":

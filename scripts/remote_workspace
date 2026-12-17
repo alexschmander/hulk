@@ -111,7 +111,15 @@ fi
 quote() {
     printf "'%s'" "${1//\'/\'\\\'\'}"
 }
-command="cd $(quote "$remotePath") && cd $(quote "$path") &&"
+if "$quiet"; then
+    # A login shell can replace cd with zoxide, which searches for a
+    # different directory when the workspace does not exist. Use literal
+    # paths, preserve stdin for the command and keep stdout machine-readable.
+    enter='unset CDPATH; command cd -- "$1" && command cd -- "$2" || exit 72; shift 2; exec "$@"'
+    command="/bin/sh -c $(quote "$enter") workspace $(quote "$remotePath") $(quote "$path")"
+else
+    command="cd $(quote "$remotePath") && cd $(quote "$path") &&"
+fi
 for argument in "$@"; do
     command+=" $(quote "$argument")"
 done

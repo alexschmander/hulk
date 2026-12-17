@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Bootstrap on the server. Additional compute hosts receive this binary
+# alongside the robot package and need no compiler.
+set -euo pipefail
+base=target/managed-simulator
+helper=$base/simulator-host
+case "$1" in
+    start|stage)
+        mkdir -p "$base"
+        if [[ -n ${2:-} && -x "$2/simulator-host" ]]; then
+            source_binary="$2/simulator-host"
+        else
+            cargo build --locked --quiet -p simulator-manager --bin simulator-host
+            source_binary="${CARGO_TARGET_DIR:-target}/debug/simulator-host"
+        fi
+        cp "$source_binary" "$helper.tmp.$$"
+        mv "$helper.tmp.$$" "$helper"
+        ;;
+    join|unpack)
+        [[ $2 =~ ^[0-9a-f]{32}$ ]]
+        mkdir -p "$base"
+        mkdir "$base/$2"
+        tar -C "$base/$2" -xf -
+        helper=$base/$2/simulator-host
+        ;;
+    candidates)
+        if [[ -n ${2:-} && -x "$base/$2/simulator-host" ]]; then
+            helper=$base/$2/simulator-host
+        fi
+        ;;
+esac
+if [[ ! -x "$helper" ]]; then
+    echo 'No managed simulator installed here. Run ./simulator start first.' >&2
+    exit 1
+fi
+exec "$helper" "$@"

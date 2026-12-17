@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
-"""Manage distributed simulations through scripts/remote_workspace."""
-from tools.simulate.manager.cli import main
+#!/usr/bin/env -S bash -e
 
-if __name__ == "__main__":
-    main()
+THIS_DIRECTORY="$(dirname "$(readlink -f "$0")")"
+exec cargo run --quiet --locked --manifest-path="${THIS_DIRECTORY}/tools/simulator/Cargo.toml" --bin simulator -- "$@"

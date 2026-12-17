@@ -13,7 +13,10 @@ and its private ROS-Z router off public networks and live robot networks.
 ## Manage a match from a checkout
 
 Run `./twix --manage-simulator` to open [Match setup](../../twix/REMOTE_SIMULATOR.md#start-or-restart-a-match).
-Twix runs the same `./simulator` CLI as the examples below. The default preset
+Twix and the Rust CLI share the [simulator manager](../../simulator/src/lib.rs).
+Twix calls it directly on a background thread. The `./simulator` launcher
+forwards arguments to the [Rust CLI](../../simulator/src/main.rs) via Cargo.
+The default preset
 is a 5v5 match with the localization profile, automatic referee, middle field
 and a 16× speed limit. Physics and all ten robot stacks run on the server.
 
@@ -24,9 +27,10 @@ removes remote-only source files. Never point it at a home directory or a
 checkout containing work you want to keep. The script excludes the root
 `target/` directory, which holds managed sessions and recordings.
 
-Install Python 3.11 or newer, rsync and tar. Configure noninteractive SSH
+Install Rust with Cargo, rsync and tar. Configure noninteractive SSH
 access from the laptop. The Linux server needs the [build environment below](#build-each-role)
-in its noninteractive shell, including Cargo and the MuJoCo and ONNX Runtime
+in its noninteractive shell, including Cargo, Python 3.11 or newer for role
+packaging, and the MuJoCo and ONNX Runtime
 dependencies. Fetch Git LFS assets in the laptop checkout before deployment.
 The CLI uses `--remote`, then `REMOTE_WORKSPACE`, then the repository's
 `.REMOTE_WORKSPACE` file. Use a path relative to the SSH home or an absolute path.
@@ -35,6 +39,14 @@ The CLI uses `--remote`, then `REMOTE_WORKSPACE`, then the repository's
 export REMOTE_WORKSPACE=operator@sim-a:hulk-simulation
 ./twix --manage-simulator
 ```
+
+For example, a `.REMOTE_WORKSPACE` containing `remote-compiler:hulk-simulator`
+uses `~/hulk-simulator` in the SSH account on `remote-compiler`. Paths are
+literal, independent of zoxide and shell aliases. Run `./simulator start`
+first to sync the checkout, create the workspace and start the match.
+`./simulator deploy` replaces robots in a running match. It checks the
+managed session before syncing code. If the directory is missing, verify
+the SSH account and path before starting a new match.
 
 For the same workflow at the terminal, create a local file, deploy it, and
 use the address printed by the CLI to attach. The example uses two players
@@ -54,6 +66,11 @@ The CLI builds separate release binaries in the server workspace and stages
 their runtime files. To use an existing [role package](#install-on-other-linux-hosts),
 give `--package target/roles` on each start or restart. This path is on the
 server and must contain both `server/` and `robot/`. The checkout still syncs.
+To avoid compiling the management helper on the server, include
+`simulator-host` at the package root. Build it for the server with
+`cargo build --locked --release -p simulator-manager --bin simulator-host`
+before running the packager, which includes it from the same binary directory.
+Additional robot hosts receive the helper with the robot package.
 The server binds the SSH server's IPv4 address on port 7600 by default.
 Choose `--listen auto:0` for a free port, or give a reachable IPv4 address and
 port on a multihomed server. The private router and relay select free ports.
@@ -131,7 +148,7 @@ Twix uses the existing live connection for play, pause, referee calls,
 scene edits, robot inspection, replacement and **Stop match**. These controls
 do not sync files. The CLI's status and stop commands work independently of Twix.
 All subcommands support `--json` on stdout and send progress to stderr.
-Twix passes its edited configuration with `--scenario -` as JSON on stdin.
+For automation, `--scenario -` reads a scenario as JSON from stdin.
 
 ### Deploy code to a live match
 
@@ -182,7 +199,7 @@ build, give `--package` a directory containing `robot/` on the build host.
 Use `--server ADDRESS` to target a live server directly and `--session ID` to
 guard against attaching to a different match. A remote build still needs a
 workspace. The managed CLI uses the live viewer protocol for the handover.
-Twix runs the same CLI and keeps its existing connection and lease.
+Twix passes its existing connection and lease to the same deployment function.
 
 The match can keep playing while the package is built and distributed. The
 server then pauses at a completed tick. Each candidate runs the normal

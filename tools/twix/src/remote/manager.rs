@@ -1,30 +1,17 @@
-//! Twix only edits a scenario and invokes the checkout's simulator CLI.
-//! The existing match client takes over once the CLI reports a ready address.
+//! Use shared simulator management directly on worker threads. Keep the
+//! egui thread responsive during synchronization, builds and handovers.
 mod deploy;
 mod form;
 pub use deploy::request_deploy;
 
-use self::form::Scenario;
 use eframe::egui::{self, Context, Ui};
-use serde::Deserialize;
+use simulator_manager::{Manager as MatchManager, Report, Scenario, Workspaces, default_workspace};
 use std::{
     collections::BTreeMap,
-    io::{BufRead, BufReader, Write},
     path::PathBuf,
-    process::{Command, Stdio},
     sync::mpsc::{self, Receiver},
     time::{Duration, Instant},
 };
-
-#[derive(Deserialize)]
-struct Report {
-    session: Option<String>,
-    server: Option<String>,
-    phase: String,
-    tick: Option<u64>,
-    scenario: Option<Scenario>,
-    error: Option<String>,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -36,13 +23,14 @@ enum Action {
     Deploy,
 }
 impl Action {
-    fn command(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
-            Self::Load | Self::Save => "plan",
-            Self::Status => "status",
-            Self::Start => "start",
-            Self::Restart => "restart",
-            Self::Deploy => "deploy",
+            Self::Load => "Loading scenario",
+            Self::Save => "Saving scenario",
+            Self::Status => "Checking status",
+            Self::Start => "Starting match",
+            Self::Restart => "Restarting match",
+            Self::Deploy => "Deploying robots",
         }
     }
 }
@@ -55,52 +43,13 @@ struct Pending {
 
 enum Event {
     Progress(String),
-    Done(Result<Vec<u8>, String>),
+    Done(Result<Completed, String>),
 }
 
-struct Invocation {
-    root: PathBuf,
-    args: Vec<String>,
-    input: Option<Vec<u8>>,
-    handoff: Option<deploy::Handoff>,
-}
-
-impl Invocation {
-    fn run(self, events: &mpsc::Sender<Event>) -> Result<Vec<u8>, String> {
-        let mut child = Command::new(self.root.join("simulator"))
-            .current_dir(&self.root)
-            .args(self.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("Cannot launch ./simulator in {}. {e}", self.root.display()))?;
-        let stderr = child.stderr.take().unwrap();
-        let stdin = child.stdin.take().unwrap();
-        std::thread::scope(|scope| {
-            scope.spawn(move || {
-                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                    let _ = events.send(Event::Progress(line));
-                }
-            });
-            if let Some(handoff) = self.handoff {
-                let result = handoff.run(&mut child, stdin, events);
-                let _ = child.wait();
-                return result;
-            } else if let Some(data) = self.input {
-                scope.spawn(move || {
-                    let _ = (&stdin).write_all(&data);
-                });
-            } else {
-                drop(stdin);
-            }
-            let output = child.wait_with_output().map_err(|e| e.to_string())?;
-            if !output.status.success() {
-                return Err(format!("Simulator command failed ({})", output.status));
-            }
-            Ok(output.stdout)
-        })
-    }
+enum Completed {
+    Scenario(Box<Scenario>),
+    Match(Box<Report>),
+    Deployment(String),
 }
 
 pub struct Manager {
@@ -127,13 +76,10 @@ pub struct Manager {
 
 impl Manager {
     pub fn new(root: Option<PathBuf>, open: bool) -> Self {
-        let workspace = std::env::var("REMOTE_WORKSPACE")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| std::fs::read_to_string(root.as_ref()?.join(".REMOTE_WORKSPACE")).ok())
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
+        let workspace = root
+            .as_deref()
+            .and_then(default_workspace)
+            .unwrap_or_default();
         Self {
             open,
             root,
@@ -157,78 +103,87 @@ impl Manager {
         }
     }
 
-    fn invocation(&self, action: Action) -> Result<Invocation, String> {
-        let root = self
-            .root
-            .clone()
-            .ok_or("Launch Twix from a checkout or set --repository-root.")?;
-        let mut args = vec![action.command().to_owned(), "--json".to_owned()];
-        let mut input = None;
-        if matches!(action, Action::Start | Action::Restart | Action::Status) {
-            if self.workspace.trim().is_empty() {
-                return Err("Specify a dedicated remote workspace.".into());
-            }
-            args.extend(["--remote".into(), self.workspace.trim().into()]);
+    fn workspaces<'a>(
+        &self,
+        groups: impl IntoIterator<Item = &'a String>,
+        package: &str,
+    ) -> Workspaces {
+        let workers = groups
+            .into_iter()
+            .filter_map(|name| {
+                let path = self.workers.get(name)?.trim();
+                (!path.is_empty()).then(|| (name.clone(), path.to_owned()))
+            })
+            .collect();
+        Workspaces {
+            remote: (!self.workspace.trim().is_empty()).then(|| self.workspace.trim().into()),
+            workers,
+            package: (!package.trim().is_empty()).then(|| package.trim().into()),
         }
-        if action == Action::Load {
-            args.extend(["--scenario".into(), self.preset.trim().into()]);
-        } else if action != Action::Status {
-            let scenario = self.scenario.as_ref().ok_or("Load a scenario first.")?;
-            input = Some(serde_json::to_vec(scenario).map_err(|e| e.to_string())?);
-            args.extend(["--scenario".into(), "-".into()]);
-            if action == Action::Save {
-                args.extend(["--save".into(), self.destination.trim().into()]);
-            } else {
-                if action == Action::Restart {
-                    let session = self
-                        .report
-                        .as_ref()
-                        .and_then(|report| report.session.clone())
-                        .ok_or("Check the remote session first.")?;
-                    args.extend(["--session".into(), session]);
-                }
-                if !self.package.trim().is_empty() {
-                    args.extend(["--package".into(), self.package.trim().into()]);
-                }
-                for name in scenario.placement.keys() {
-                    if let Some(workspace) = self
-                        .workers
-                        .get(name)
-                        .map(|s| s.trim())
-                        .filter(|s| !s.is_empty() && scenario.placement.len() > 1)
-                    {
-                        args.extend(["--worker".into(), format!("{name}={workspace}")]);
-                    }
-                }
-            }
-        }
-        Ok(Invocation {
-            root,
-            args,
-            input,
-            handoff: None,
-        })
     }
 
     fn launch(&mut self, action: Action) {
-        self.run(action, self.invocation(action));
+        let preset = self.preset.trim().to_owned();
+        let destination = self.destination.trim().to_owned();
+        let scenario = self.scenario.clone();
+        let session = self.report.as_ref().and_then(|r| r.session.clone());
+        let workspaces = self.workspaces(
+            scenario
+                .iter()
+                .filter(|s| s.placement.len() > 1)
+                .flat_map(|s| s.placement.keys()),
+            &self.package,
+        );
+        self.run(action, workspaces, move |manager, root| {
+            let scenario =
+                || scenario.ok_or_else(|| color_eyre::eyre::eyre!("Load a scenario first."));
+            let report = match action {
+                Action::Load => {
+                    return Ok(Completed::Scenario(Box::new(Scenario::load(
+                        &root, &preset,
+                    )?)));
+                }
+                Action::Save => {
+                    let mut scenario = scenario()?;
+                    scenario.normalize()?;
+                    scenario.save(&root.join(destination))?;
+                    return Ok(Completed::Scenario(Box::new(scenario)));
+                }
+                Action::Status => manager.status(None)?,
+                Action::Start => manager.start(&scenario()?)?,
+                Action::Restart => manager.restart(
+                    &scenario()?,
+                    &session.ok_or_else(|| {
+                        color_eyre::eyre::eyre!("Check the remote session first.")
+                    })?,
+                )?,
+                Action::Deploy => unreachable!("deploy uses the live session"),
+            };
+            Ok(Completed::Match(Box::new(report)))
+        });
     }
 
-    fn run(&mut self, action: Action, invocation: Result<Invocation, String>) {
+    fn run(
+        &mut self,
+        action: Action,
+        workspaces: Workspaces,
+        operation: impl FnOnce(MatchManager, PathBuf) -> color_eyre::Result<Completed> + Send + 'static,
+    ) {
         self.error = None;
         self.progress.clear();
         self.notice.clear();
         self.confirm = false;
-        let invocation = match invocation {
-            Ok(call) => call,
-            Err(error) => {
-                self.error = Some(error);
-                return;
-            }
+        let Some(root) = self.root.clone() else {
+            self.error = Some("Launch Twix from a checkout or set --repository-root.".into());
+            return;
         };
         let (sender, events) = mpsc::channel();
         std::thread::spawn(move || {
-            let result = invocation.run(&sender);
+            let progress = sender.clone();
+            let manager = MatchManager::new(root.clone(), workspaces, move |line| {
+                let _ = progress.send(Event::Progress(line));
+            });
+            let result = operation(manager, root).map_err(|error| format!("{error:#}"));
             let _ = sender.send(Event::Done(result));
         });
         self.pending = Some(Pending {
@@ -238,30 +193,30 @@ impl Manager {
         });
     }
 
-    fn complete(&mut self, action: Action, bytes: &[u8]) -> Result<Option<String>, String> {
-        if action == Action::Deploy {
-            self.notice = String::from_utf8_lossy(bytes).into_owned();
-            return Ok(None);
-        }
-        if matches!(action, Action::Load | Action::Save) {
-            self.scenario =
-                Some(serde_json::from_slice(bytes).map_err(|e| format!("Invalid scenario. {e}"))?);
-            if action == Action::Save {
-                self.save_as = false;
-                self.preset = self.destination.trim().into();
-                self.notice = format!("Saved {}", self.preset);
+    fn complete(&mut self, action: Action, result: Completed) -> Result<Option<String>, String> {
+        let report = match result {
+            Completed::Deployment(message) => {
+                self.notice = message;
+                return Ok(None);
             }
-            return Ok(None);
-        }
-        let report: Report =
-            serde_json::from_slice(bytes).map_err(|e| format!("Invalid match result. {e}"))?;
+            Completed::Scenario(scenario) => {
+                self.scenario = Some(*scenario);
+                if action == Action::Save {
+                    self.save_as = false;
+                    self.preset = self.destination.trim().into();
+                    self.notice = format!("Saved {}", self.preset);
+                }
+                return Ok(None);
+            }
+            Completed::Match(report) => *report,
+        };
         let attach = if action != Action::Status {
             Some(
                 report
                     .server
                     .clone()
                     .filter(|a| super::valid_address(a))
-                    .ok_or("The CLI did not return a valid address.")?,
+                    .ok_or("The server did not return a valid address.")?,
             )
         } else {
             None
@@ -283,14 +238,14 @@ impl Manager {
                 }
                 Ok(Event::Done(result)) => break result,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    break Err("Simulator CLI disconnected".into());
+                    break Err("Simulator management task stopped".into());
                 }
                 Err(mpsc::TryRecvError::Empty) => return None,
             }
         };
         let action = pending.action;
         self.pending = None;
-        match result.and_then(|data| self.complete(action, &data)) {
+        match result.and_then(|data| self.complete(action, data)) {
             Ok(attach) => attach,
             Err(error) => {
                 self.error = Some(error);
@@ -431,7 +386,7 @@ impl Manager {
         }
         ui.add_space(6.);
         if let Some(scenario) = &mut self.scenario {
-            scenario.editor(ui, &mut self.page, &self.fields);
+            form::editor(scenario, ui, &mut self.page, &self.fields);
         }
     }
 
@@ -439,7 +394,7 @@ impl Manager {
         if let Some(scenario) = &mut self.scenario {
             // Do not change the height above the pointer during a drag on a narrow screen.
             let mut page = self.page;
-            scenario.preview(ui, &self.fields, &mut page);
+            form::preview(scenario, ui, &self.fields, &mut page);
             if side_by_side {
                 self.page = page;
             }
@@ -501,7 +456,7 @@ impl Manager {
                 }
             }
             ui.collapsing("Launch options", |ui| {
-                scenario.server_ui(ui);
+                form::server_ui(scenario, ui);
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Remote package");
                     ui.add(
@@ -536,8 +491,8 @@ impl Manager {
                 }
                 ui.spinner();
                 ui.strong(format!(
-                    "./simulator {}   {:.0} s",
-                    job.action.command(),
+                    "{}   {:.0} s",
+                    job.action.label(),
                     job.started.elapsed().as_secs_f32()
                 ));
                 if let Some(line) = self.progress.last() {
@@ -623,66 +578,62 @@ mod tests {
             "scene":{"robots":{"hulks/3":[-2.,1.,45.]},"ball":[0.,1.]},
             "server":{"listen":"auto:0","router_port":0,"relay_port":0,"threads":2}
         });
-        manager
-            .complete(Action::Load, &serde_json::to_vec(&scenario).unwrap())
-            .unwrap();
+        manager.scenario = Some(serde_json::from_value(scenario).unwrap());
         manager
     }
 
     #[test]
-    fn cli_uses_separate_arguments_and_sends_the_complete_preset_on_stdin() {
+    fn typed_configuration_preserves_the_roster_and_split_workspaces() {
         let mut manager = configured();
-        let launch = manager.invocation(Action::Start).unwrap();
-        assert_eq!(
-            launch.args,
-            [
-                "start",
-                "--json",
-                "--remote",
-                "operator@sim:my checkout",
-                "--scenario",
-                "-",
-                "--worker",
-                "away=operator@sim2:sim"
-            ]
-        );
-        let input: serde_json::Value = serde_json::from_slice(&launch.input.unwrap()).unwrap();
-        assert_eq!(input["scene"]["robots"]["hulks/3"], json!([-2., 1., 45.]));
-        assert_eq!(input["match"]["profile"]["custom"]["localization"], true);
-        assert!(manager.invocation(Action::Restart).is_err());
-        let report = br#"{"session":"run-2","phase":"Paused","server":"sim:7600","tick":42}"#;
-        assert_eq!(manager.complete(Action::Status, report).unwrap(), None);
-        let restart = manager.invocation(Action::Restart).unwrap();
-        assert!(restart.args.windows(2).any(|s| s == ["--session", "run-2"]));
+        let scenario = manager.scenario.as_ref().unwrap();
+        let launch = manager.workspaces(scenario.placement.keys(), &manager.package);
+        assert_eq!(launch.remote.as_deref(), Some("operator@sim:my checkout"));
+        assert_eq!(launch.workers["away"], "operator@sim2:sim");
+        assert_eq!(scenario.scene.robots["hulks/3"], [-2., 1., 45.]);
+        let report = Report {
+            session: Some("run-2".into()),
+            phase: "Paused".into(),
+            server: Some("sim:7600".into()),
+            tick: Some(42),
+            ..Default::default()
+        };
         assert_eq!(
             manager
-                .complete(Action::Restart, report)
+                .complete(Action::Status, Completed::Match(Box::new(report.clone())))
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            manager
+                .complete(Action::Restart, Completed::Match(Box::new(report)))
                 .unwrap()
                 .as_deref(),
             Some("sim:7600")
         );
     }
 
+    fn finish(manager: &mut Manager, action: Action) {
+        manager.launch(action);
+        let pending = manager.pending.take().unwrap();
+        let Event::Done(result) = pending.events.recv_timeout(Duration::from_secs(5)).unwrap()
+        else {
+            panic!("Unexpected progress for local preset")
+        };
+        manager.complete(action, result.unwrap()).unwrap();
+    }
+
     #[test]
-    fn local_save_round_trips_through_the_checkout_cli_without_a_remote() {
+    fn save_and_load_use_the_library_in_a_directory_without_an_executable() {
         let mut manager = configured();
+        let root = tempfile::tempdir().unwrap();
+        manager.root = Some(root.path().to_owned());
         manager.workspace.clear();
-        let dir = tempfile::tempdir().unwrap();
-        manager.destination = dir.path().join("two players.toml").display().to_string();
-        let (sender, _rx) = mpsc::channel();
-        let saved = manager
-            .invocation(Action::Save)
-            .unwrap()
-            .run(&sender)
-            .unwrap();
-        manager.complete(Action::Save, &saved).unwrap();
-        let loaded = manager
-            .invocation(Action::Load)
-            .unwrap()
-            .run(&sender)
-            .unwrap();
-        let parse = |s: &[u8]| serde_json::from_slice::<serde_json::Value>(s).unwrap();
-        assert_eq!(parse(&saved), parse(&loaded));
-        assert!(manager.invocation(Action::Start).is_err());
+        manager.destination = "two players.toml".into();
+        let original = manager.scenario.clone();
+        finish(&mut manager, Action::Save);
+        manager.scenario = None;
+        finish(&mut manager, Action::Load);
+        assert_eq!(manager.scenario, original);
+        assert!(root.path().join("two players.toml").is_file());
     }
 }

@@ -4,7 +4,7 @@ use std::{
     collections::VecDeque,
     io,
     net::{TcpStream, ToSocketAddrs},
-    sync::{Arc, Condvar, Mutex, Weak},
+    sync::{Arc, Condvar, Mutex, Weak, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -29,10 +29,15 @@ struct State {
     connection_error: Option<String>,
     command_error: Option<String>,
     last_outcome: Option<Outcome>,
-    queued: VecDeque<Request>,
+    queued: VecDeque<Pending>,
     wants_lease: bool,
     lease_confirmed: bool,
     connected: bool,
+}
+
+struct Pending {
+    message: Request,
+    receipt: Option<mpsc::Sender<Outcome>>,
 }
 
 impl Client {
@@ -89,17 +94,37 @@ impl Client {
     /// Enqueue a request without performing I/O on the UI thread. Only intermediate
     /// poses can supersede each other. A final commit is always its own command.
     pub fn send(&self, command: Command) -> Result<(), String> {
-        self.queue(None, command)
+        self.queue(None, command, None)
     }
 
     /// Use the revision the operator actually saw, even when the network thread
     /// has already received another frame.
     pub fn send_at(&self, displayed: &Snapshot, command: Command) -> Result<(), String> {
-        self.queue(Some(displayed), command)
+        self.queue(Some(displayed), command, None)
     }
 
-    fn queue(&self, displayed: Option<&Snapshot>, command: Command) -> Result<(), String> {
+    /// Management jobs can share a viewer with interactive controls. Return
+    /// just this request's acknowledgement, even if other commands follow.
+    pub fn send_with_receipt(
+        &self,
+        displayed: &Snapshot,
+        command: Command,
+    ) -> Result<mpsc::Receiver<Outcome>, String> {
+        let (sender, receiver) = mpsc::channel();
+        self.queue(Some(displayed), command, Some(sender))?;
+        Ok(receiver)
+    }
+
+    fn queue(
+        &self,
+        displayed: Option<&Snapshot>,
+        command: Command,
+        receipt: Option<mpsc::Sender<Outcome>>,
+    ) -> Result<(), String> {
         let mut state = self.0.state.lock().unwrap();
+        if receipt.is_some() && !state.connected {
+            return Err("Viewer disconnected".into());
+        }
         match command {
             Command::Acquire => state.wants_lease = true,
             Command::Release => state.wants_lease = false,
@@ -116,7 +141,7 @@ impl Client {
             if displayed.is_some_and(|view| view.session != frame.session) {
                 return Err("The simulator session changed".into());
             }
-            state.enqueue(displayed.unwrap_or(&frame), command)?;
+            state.enqueue(displayed.unwrap_or(&frame), command)?.receipt = receipt;
         }
         self.0.wake.notify_one();
         Ok(())
@@ -133,12 +158,12 @@ impl State {
                 .is_some_and(|(_, frame)| frame.operator.as_deref() == Some(id))
     }
 
-    fn enqueue(&mut self, frame: &Snapshot, command: Command) -> Result<(), String> {
+    fn enqueue(&mut self, frame: &Snapshot, command: Command) -> Result<&mut Pending, String> {
         if matches!(
             command,
             Command::Update(_) | Command::Commit(_) | Command::Cancel
         ) && matches!(
-            self.queued.back(),
+            self.queued.back().map(|p| &p.message),
             Some(Request::Apply {
                 command: Command::Update(_),
                 ..
@@ -153,13 +178,17 @@ impl State {
         if self.queued.len() >= 32 {
             return Err("Simulator command queue is full".into());
         }
-        self.queued.push_back(Request::Apply {
+        let message = Request::Apply {
             session: frame.session.clone(),
             request: Uuid::new_v4().simple().to_string(),
             revision: command.needs_revision().then_some(frame.revision),
             command,
+        };
+        self.queued.push_back(Pending {
+            message,
+            receipt: None,
         });
-        Ok(())
+        Ok(self.queued.back_mut().unwrap())
     }
 }
 
@@ -212,7 +241,7 @@ fn drive(address: String, owner: Weak<Inner>) {
 fn observe(
     mut stream: TcpStream,
     owner: &Weak<Inner>,
-    pending: &mut Option<Request>,
+    pending: &mut Option<Pending>,
 ) -> io::Result<()> {
     let mut first = true;
     let mut reacquire = false;
@@ -238,7 +267,7 @@ fn observe(
                 state.command_error =
                     Some("The simulator session changed. Acquire control again.".into());
             }
-            if let Some(Request::Apply { session, .. }) = pending
+            if let Some(Request::Apply { session, .. }) = pending.as_ref().map(|p| &p.message)
                 && session != &frame.session
             {
                 *pending = None;
@@ -247,7 +276,7 @@ fn observe(
             // A lease belongs to the TCP link. An old cached Acquire outcome
             // would only confirm ownership on the disconnected socket.
             if matches!(
-                pending,
+                pending.as_ref().map(|p| &p.message),
                 Some(Request::Apply {
                     command: Command::Acquire | Command::Release,
                     ..
@@ -259,7 +288,7 @@ fn observe(
             reacquire = state.wants_lease;
         } else if let Some(Request::Apply {
             request, command, ..
-        }) = pending
+        }) = pending.as_ref().map(|p| &p.message)
         {
             let outcome = reply
                 .outcome
@@ -276,8 +305,10 @@ fn observe(
                 }
             }
             state.command_error = outcome.error.clone();
+            if let Some(sender) = pending.take().and_then(|p| p.receipt) {
+                let _ = sender.send(outcome.clone());
+            }
             state.last_outcome = Some(outcome);
-            *pending = None;
         }
         // A half-open old link may still be visible for one lease period.
         // Wait for it to clear before requesting control on this link.
@@ -305,7 +336,7 @@ fn observe(
         }
         send(
             &mut stream,
-            pending.as_ref().unwrap_or(&Request::Poll),
+            pending.as_ref().map_or(&Request::Poll, |p| &p.message),
             MAX_COMMAND,
         )?;
         first = false;
@@ -361,14 +392,14 @@ mod tests {
             .unwrap();
         assert_eq!(state.queued.len(), 2);
         assert!(matches!(
-            state.queued.front(),
+            state.queued.front().map(|p| &p.message),
             Some(Request::Apply {
                 revision: Some(3),
                 ..
             })
         ));
         assert!(matches!(
-            state.queued.back(),
+            state.queued.back().map(|p| &p.message),
             Some(Request::Apply {
                 command: Command::Commit(_),
                 ..
@@ -428,5 +459,27 @@ mod tests {
             Request::Poll
         ));
         assert!(client.has_lease());
+
+        // A toolbar action on this viewer must not complete the management job.
+        client.send(Command::Pause).unwrap();
+        let receipt = client.send_with_receipt(&frame, Command::Resume).unwrap();
+        let mut message = exchange(&mut socket, &frame, None);
+        for tick in 1..=2 {
+            let Request::Apply { request, .. } = message else {
+                panic!("expected a queued command");
+            };
+            let outcome = Outcome {
+                request: request.clone(),
+                tick,
+                revision: frame.revision,
+                error: None,
+            };
+            message = exchange(&mut socket, &frame, Some(outcome));
+            if tick == 1 {
+                assert!(matches!(receipt.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            } else {
+                assert_eq!(receipt.recv_timeout(TIMEOUT).unwrap().request, request);
+            }
+        }
     }
 }

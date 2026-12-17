@@ -10005,6 +10005,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "simulator-manager"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "eyre",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "simulator-protocol",
+ "tempfile",
+ "toml 1.2.1+spec-1.1.0",
+ "uuid",
+]
+
+[[package]]
 name = "simulator-protocol"
 version = "0.1.0"
 dependencies = [
@@ -11012,6 +11027,7 @@ dependencies = [
  "serde",
  "serde_json",
  "simulate",
+ "simulator-manager",
  "simulator-protocol",
  "simulator-ui",
  "tempfile",

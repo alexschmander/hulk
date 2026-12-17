@@ -302,3 +302,26 @@ performed here from the physical-machine work still needed.
   loopback addresses exercised placement. Physical LAN performance,
   cross-host CPU placement and laptop hardware remain unverified. All
   disposable matches are stopped. No live server was updated.
+
+## 2026-12-17 13:38 UTC
+
+- Moved the eight management commands to the [Rust CLI](../../tools/simulator/src/main.rs).
+  The root `./simulator` script only locates the checkout and runs Cargo.
+  Twix calls the [shared Rust library](../../tools/simulator/src/lib.rs) on
+  worker threads and receives acknowledgements for its own requests on the
+  live viewer connection. The viewer wire format is unchanged.
+- Reproduced the zoxide failure with a missing SSH-relative directory.
+  Quiet workspace commands now use literal paths. A missing workspace and
+  a stopped match give different guidance. See the [startup instructions](../../tools/simulate/distributed/README.md#manage-a-match-from-a-checkout).
+- Passed all 24 distributed tests with packaged roles, including the split
+  match and recorded 5v5 replacement. Passed 135 remote Twix tests with
+  software Vulkan, four manager tests and ten protocol tests.
+  Clippy with warnings denied, Rust formatting, Ruff,
+  shell syntax and whitespace checks passed.
+- Used a temporary SSH daemon on loopback to start a 1v1 match, inspect it,
+  deploy to both teams, pin one team, redeploy the other, unpin and stop.
+  Exercised native Twix under Xvfb with a source build and a pinned team.
+  Repeated with a packaged 1v1 match, switched both players and verified
+  inspection followed a new instance in the same session before stopping.
+- All matches used one machine and are stopped. A physical LAN trial with
+  a separate laptop and compute host remains outstanding.

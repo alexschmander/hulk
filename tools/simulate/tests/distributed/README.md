@@ -24,6 +24,11 @@ the lease in Twix first. Only use fresh benchmark sessions with no live edits.
 
 ## Test managed deployment
 
+Run `cargo test --locked -p simulator-manager -p simulator-protocol` for
+scenario, workspace and viewer tests. The Python acceptance suite drives
+the Rust CLI through `./simulator`. It also checks that a remote shell's
+custom `cd` cannot redirect commands or obscure a missing workspace.
+
 Set `SIMULATOR_TEST_PACKAGE` to an absolute directory containing packaged
 `server/` and `robot/` roles. The test uses disposable checkouts under
 `target/`, real rsync, a local SSH stand-in and the packaged processes.

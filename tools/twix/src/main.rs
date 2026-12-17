@@ -92,7 +92,7 @@ struct Arguments {
     #[arg(long, value_name = "HOST:PORT", conflicts_with_all = ["simulator", "router", "zenoh_namespace", "connect", "config"])]
     connect_simulator: Option<String>,
 
-    /// Configure and start a match through the repository's simulator CLI.
+    /// Configure and start a distributed match from this checkout.
     #[arg(long, conflicts_with_all = ["simulator", "connect_simulator", "router", "zenoh_namespace", "connect", "config"])]
     manage_simulator: bool,
 
