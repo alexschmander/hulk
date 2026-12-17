@@ -325,16 +325,20 @@ impl Gateway {
                 .any(|(peer, seen)| { *peer == endpoint && seen.elapsed() < PROBE_PERIOD * 5 }),
             "Missing UDP preflight for {id} at {worker}"
         );
-        Ok(PreparedRoute {
-            id,
-            endpoint,
-            routes: self.routes.clone(),
-        })
+        Ok(PreparedRoute { id, endpoint })
     }
 
     pub fn activate(&self, id: RobotId, instance: &str, worker: SocketAddr) -> Result<()> {
-        self.check(id, instance, worker)?.commit();
+        self.commit_routes(vec![self.check(id, instance, worker)?]);
         Ok(())
+    }
+
+    /// No datagram can observe a half-replaced roster.
+    pub fn commit_routes(&self, prepared: Vec<PreparedRoute>) {
+        let mut routes = self.routes.lock().unwrap();
+        for route in prepared {
+            route.commit(&mut routes);
+        }
     }
 
     pub fn remove(&self, id: RobotId, instance: &str) -> bool {
@@ -360,14 +364,12 @@ impl Gateway {
 pub(crate) struct PreparedRoute {
     id: RobotId,
     endpoint: Endpoint,
-    routes: Arc<Mutex<Routes>>,
 }
 
 impl PreparedRoute {
     /// No new I/O, port allocation or validation can fail the handover.
     /// Dropping an uncommitted route leaves the previous player untouched.
-    pub fn commit(self) {
-        let mut routes = self.routes.lock().unwrap();
+    fn commit(self, routes: &mut Routes) {
         routes.pending.retain(|(peer, _)| *peer != self.endpoint);
         let route = Route {
             endpoint: self.endpoint,

@@ -299,7 +299,7 @@ async fn pending_and_retired_instances_cannot_send_into_the_match() {
         bincode::serialize(&team_message(2.0)).unwrap()
     );
 
-    check().commit();
+    game.gateway.commit_routes(vec![check()]);
     assert!(!game.gateway.remove(id, &old.instance));
     let current = new.state().await; // No new controller datagram or clock tick.
     old.broadcast(3.0).await;

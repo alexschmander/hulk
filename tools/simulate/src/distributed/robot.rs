@@ -108,8 +108,10 @@ pub fn run() -> Result<()> {
         "Player {id} is reserved for {assigned}"
     );
     // Each child applies placement before creating any runtime threads.
-    // Replacements can join from a different host than the original player.
-    let slot = if options.no_cpu_grouping || options.replace.is_some() {
+    // Keep cache placement on a redeploy to the same group. A manual takeover
+    // without an explicit host, or a move, has no known local roster.
+    let moved = options.replace.is_some() && options.host.as_ref() != Some(assigned);
+    let slot = if options.no_cpu_grouping || moved {
         None
     } else {
         let names = &invite.manifest.placement[assigned];

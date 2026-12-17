@@ -22,6 +22,38 @@ or GameController using those ports. Use a private test network for LAN runs.
 The attached benchmark and replacement helper take the operator lease. Release
 the lease in Twix first. Only use fresh benchmark sessions with no live edits.
 
+## Test managed deployment
+
+Set `SIMULATOR_TEST_PACKAGE` to an absolute directory containing packaged
+`server/` and `robot/` roles. The test uses disposable checkouts under
+`target/`, real rsync, a local SSH stand-in and the packaged processes.
+It exercises a saved starting scene, clock alignment, operator handoff,
+read-only status, failed restart, profile change and session-guarded stop.
+It also tests cancelling a partly staged group, rejecting the wrong binary,
+team pins, keeping a live referee in Ready, moving one robot onto the laptop
+and back, and replacing every unpinned player while running. The split test
+checks fresh instances, retained groups and Initial at tick zero.
+Optionally set `SIMULATOR_TEST_CANDIDATE` to an absolute package directory
+with a compatible, different robot binary. This adds a recorded 5v5 match,
+a switch of all ten instances during a 5,000-tick advance and a check of the
+handover tick and all twenty recording entries in the server index.
+
+For split deployment use an isolated Linux network namespace with a test
+address. The following command requires unprivileged user namespaces.
+
+```sh
+export SIMULATOR_TEST_PACKAGE="$PWD/target/roles"
+unshare --user --map-root-user --net sh -ec '
+  ip link set lo up
+  ip address add 192.0.2.1/32 dev lo
+  SIMULATOR_TEST_LAN_IP=192.0.2.1 python3 -B -m unittest discover tools/simulate/tests/distributed
+'
+```
+
+Without `SIMULATOR_TEST_LAN_IP`, both groups run on loopback in one workspace.
+Without a package the live test is skipped. Neither configuration measures
+performance on physical hosts.
+
 ## Local acceptance
 
 ```sh

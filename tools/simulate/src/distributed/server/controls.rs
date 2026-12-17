@@ -84,7 +84,11 @@ impl Match {
             self.replacement.is_none()
                 || matches!(
                     command,
-                    Reposition(_) | CommitReplacement | CancelReplacement | Pause
+                    Reposition(_)
+                        | CommitReplacement
+                        | CancelReplacement
+                        | CancelDeployment(_)
+                        | Pause
                 ),
             "Finish or cancel the pending replacement"
         );
@@ -96,6 +100,9 @@ impl Match {
             Acquire | Release | Stop => unreachable!(),
             Pause => {
                 self.pause()?;
+                if let Some(batch) = &mut self.replacement {
+                    batch.keep_paused();
+                }
             }
             Resume => self.play(None)?,
             Advance(count) => self.play(Some(count))?,
@@ -154,11 +161,25 @@ impl Match {
             Cancel => self.cancel_gesture()?,
             PrepareReplacement(id) => self.prepare_replacement(id)?,
             Reposition(value) => self.reposition(value)?,
-            CommitReplacement => self.commit_replacement()?,
+            CommitReplacement => {
+                ensure!(self.manual(), "No single replacement pending");
+                self.commit_replacement()?;
+            }
             CancelReplacement => {
-                ensure!(self.replacement.is_some(), "No pending replacement");
+                ensure!(self.manual(), "No single replacement pending");
                 self.cancel_replacement();
             }
+            PrepareDeployment(ref plan) => self.prepare_deployment(plan.clone())?,
+            CancelDeployment(ref token) => {
+                ensure!(
+                    self.deployment
+                        .as_ref()
+                        .is_some_and(|d| d.pending && &d.plan.token == token),
+                    "Deployment changed"
+                );
+                self.cancel_replacement();
+            }
+            PinTeam(team, pin) => self.pin_team(team, pin)?,
             ResetMetrics => {
                 self.paused()?;
                 let progress = &self.running()?.physics.progress;

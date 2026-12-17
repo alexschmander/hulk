@@ -609,11 +609,17 @@ impl MujocoWorld {
 
     /// The caller stages, validates and commits under one world lock.
     #[cfg(feature = "distributed")]
-    pub(crate) fn commit_preview(&mut self, data: MjData<Box<MjModel>>, entity: Entity) {
+    pub(crate) fn commit_preview(
+        &mut self,
+        data: MjData<Box<MjModel>>,
+        entities: impl IntoIterator<Item = Entity>,
+    ) {
         // The preview owns a clone of this exact model. Swap it in so dropping
         // the old data releases its pool (mj_copyData clears the pool pointer).
         *self.data_mut() = data;
-        self.mark_placement(entity);
+        for entity in entities {
+            self.mark_placement(entity);
+        }
     }
 
     #[cfg(test)]

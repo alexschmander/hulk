@@ -25,6 +25,7 @@ egui_tiles = { workspace = true }
 geometry = { workspace = true }
 hulk_widgets = { workspace = true }
 image = { workspace = true }
+json5 = { workspace = true, optional = true }
 linear_algebra = { workspace = true }
 log = { workspace = true }
 nalgebra = { workspace = true }
@@ -52,7 +53,7 @@ zenoh = { workspace = true }
 
 [features]
 simulator = ["dep:simulate", "dep:tikv-jemallocator"]
-remote-simulator = ["dep:simulator-protocol", "dep:simulator-ui", "dep:egui_bevy", "bevy/png", "bevy/mesh_picking"]
+remote-simulator = ["dep:simulator-protocol", "dep:simulator-ui", "dep:egui_bevy", "dep:json5", "bevy/png", "bevy/mesh_picking"]
 
 [build-dependencies]
 pkg-config = "0.3"

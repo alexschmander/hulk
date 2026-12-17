@@ -2,6 +2,38 @@
 
 Use a trusted wired LAN. The match service and the advertised Zenoh router must both be reachable from the laptop. The operator lease covers simulator commands. Other clients on this router can still publish ROS-Z messages and change parameters.
 
+## Start or restart a match
+
+From a checkout, run `./twix --manage-simulator` or choose **Settings → Manage simulator…**
+in remote-enabled Twix. Configure a [dedicated remote workspace](../simulate/distributed/README.md#manage-a-match-from-a-checkout)
+first. Deployment mirrors your checkout and deletes remote-only source files.
+The manager invokes `./simulator` from that checkout. A standalone viewer
+can still attach without having a checkout or SSH access.
+
+1. Choose a scenario under **Presets**, or enter a local TOML path and click **Load**.
+   In **Match**, select player numbers, a common profile, field, referee and
+   speed limit. Turn on MCAP to record on each worker.
+2. Drag player markers or the ball on the starting field. **Positions** lets
+   you enter exact coordinates and heading or restore default starts. With an
+   external referee, enable **Ball position** to add the initial ball.
+3. Use **Compute hosts** to group players by name. Give each extra group a
+   dedicated workspace under **Server workspace**. **Allow workspace build**
+   permits one player to use a different build in the manual **Replace…**
+   workflow. **Deploy robot code…** works without this setting.
+4. Choose **Save as…** to create a reusable scenario. **Start and attach**
+   deploys and opens the paused match. **Launch options** allows a different
+   address, port, thread count or an existing package on the server.
+5. To return to a deployed match, use **Check status** and **Attach**.
+   **Load settings** copies its original starting configuration into the editor.
+   **Restart…** replaces the checked session after confirmation. The new match
+   starts at tick zero. **Back to workspace** leaves the match running.
+
+The setup screen occupies the workspace. Workers and replacement controls
+dock beside the scene on wide panes and below it on narrow panes. Switch
+between **Workers** and **Referee desk** to keep the field visible. **Workers**
+has separate **Players**, **Timing** and **Match** views. Use Escape to dismiss
+the Stop confirmation.
+
 ## Attach from a laptop
 
 From the repository root, use the match service address supplied by the backend operator. The final namespace is optional.
@@ -35,6 +67,32 @@ In a running Twix built with `remote-simulator`, use **Settings → Simulator �
 
 On connection loss the viewer retries automatically. A stale snapshot disables controls. An operator reconnecting to the same match waits for the previous connection's lease to expire, then requests a new one. The controls stay disabled until the server confirms the new lease. If the server restarted or another viewer took control, use **Take control** when available. Check the current pose and run state before resuming.
 
+## Deploy robot code
+
+Open **Settings → Deploy robot code…** or **Workers → Deploy robot code…**
+while you control a match. The deployment editor opens in the workspace.
+
+1. Leave **All unpinned** selected to update the whole roster, or choose
+   **HULKs**, **Opponents** or **Selected**. Selecting individual rows also
+   switches to **Selected**. **Pin current build** keeps a whole team on its
+   current binary and models for this match.
+2. Leave **Current hosts** selected to retain placement. **This laptop**
+   builds and runs the selected stacks from your checkout. **Compute group**
+   moves them to a named group. Check the destination beside each robot.
+3. Check **Server workspace** and any extra **Compute workspaces**. Sync
+   deletes remote-only source files, so use dedicated directories. Expand
+   **Use an existing robot package** to use an earlier build.
+4. Choose **Deploy**. Playback can continue during the build. Twix shows how
+   many candidates have started in `Initial` at the paused tick. The server
+   switches them together, then restores playback. A fresh robot can already
+   show the live referee state when you next inspect it.
+
+Use **Cancel deployment** before the switch to retain the old players. An
+ongoing build may finish. **Back to workspace** lets you watch the match
+while the job continues. A successful switch clears stale inspection data
+for the selected players. See the [CLI guide](../simulate/distributed/README.md#deploy-code-to-a-live-match)
+for placement, startup and recovery details.
+
 ## Replace one player
 
 1. Reserve the player's workspace slot in the match manifest if your build differs from the reference. Build the new worker in the desired checkout before pausing. The worker needs the configured parameter and model files and ONNX Runtime as described in the [simulator guide](../simulate/README.md).
@@ -51,6 +109,9 @@ target/debug/simulator-robot --server sim.lan:7600 --robot /hulks/3 --replace "$
 5. Check the worker status, recordings and any new diagnostic topics. Resume explicitly. Localization may require resumed simulation.
 
 ## Verify the viewer
+
+The remote tests include a local preset round trip through the checkout's
+`./simulator` CLI and require Python 3.11 or newer.
 
 ```sh
 cargo test --locked -p simulator-ui

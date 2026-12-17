@@ -1,4 +1,4 @@
-use super::{Held, Viewer, short};
+use super::{Held, Viewer, WorkerTab, short};
 use crate::backend::RobotBackend;
 use eframe::egui::{self, Button, RichText, Ui};
 use egui_material_icons::icons;
@@ -26,6 +26,9 @@ impl Viewer {
             self.with_referee(frame, game, |desk| {
                 referee::match_strip(ui, desk, &mut open, compact)
             });
+            if open && !self.show_desk {
+                self.show_workers = false;
+            }
             self.show_desk = open;
         }
         let player = frame.players.iter().find(|p| Some(p.id) == selected);
@@ -85,8 +88,21 @@ impl Viewer {
                     }
                 });
             });
-            ui.toggle_value(&mut self.show_workers, "Workers")
-                .on_hover_text("Placement, recordings, timing and match control");
+            if ui
+                .toggle_value(
+                    &mut self.show_workers,
+                    if frame.replacement.is_some() {
+                        "Replacement"
+                    } else {
+                        "Workers"
+                    },
+                )
+                .on_hover_text("Placement, recordings, timing and match control")
+                .changed()
+                && self.show_workers
+            {
+                self.show_desk = false;
+            }
             // Leave room for the recording indicator and the visible action.
             let reserve = if !operator {
                 136. // Take control
@@ -117,6 +133,7 @@ impl Viewer {
                         .on_hover_text("Stop the server and finalize all worker recordings")
                         .clicked()
                     {
+                        self.cancel_inputs();
                         self.confirm_stop = true;
                     }
                 } else {
@@ -182,8 +199,17 @@ impl Viewer {
                             referee::player_calls(ui, desk, player.id)
                         });
                     }
+                    let pinned = frame
+                        .pinned_teams
+                        .as_ref()
+                        .is_some_and(|teams| teams.contains(&player.id.team));
                     if ui
-                        .add_enabled(enabled, Button::new("Replace…"))
+                        .add_enabled(enabled && !pinned, Button::new("Replace…"))
+                        .on_disabled_hover_text(if pinned {
+                            "Unpin this team in Deploy robot code first"
+                        } else {
+                            "Requires control of the match"
+                        })
                         .on_hover_text("Pause at a completed tick and stage a fresh robot stack")
                         .clicked()
                     {
@@ -306,42 +332,6 @@ impl Viewer {
             ui.monospace(format!("Snapshot age {:4} ms", age.as_millis()));
         }
         self.acknowledgement(ui);
-    }
-
-    fn acknowledgement(&self, ui: &mut Ui) {
-        if let Some(outcome) = self.session.client.last_outcome() {
-            let result = if outcome.error.is_none() {
-                "applied"
-            } else {
-                "rejected"
-            };
-            ui.label(format!(
-                "Last command {result} at tick {} · revision {}",
-                outcome.tick, outcome.revision,
-            ));
-        }
-    }
-
-    pub(super) fn roster(
-        &mut self,
-        ui: &mut Ui,
-        frame: &Snapshot,
-        selected: Option<RobotId>,
-        backend: &RobotBackend,
-    ) {
-        ui.label(format!(
-            "{} · match {}",
-            self.session.address, frame.session
-        ));
-        ui.weak(&frame.router);
-        self.lease_button(ui, frame);
-        self.timing(ui, frame);
-        ui.weak("Trusted LAN only. The operator lease covers match controls. ROS-Z clients can still write parameters.");
-        ui.collapsing("Match settings", |ui| {
-            ui.monospace(serde_json::to_string_pretty(&frame.settings).unwrap_or_default());
-            ui.label("Backend binary");
-            ui.monospace(&frame.server_binary);
-        });
         let metrics = &frame.metrics;
         ui.label(format!(
             "Barrier p50 {:.0} µs   p99 {:.0} µs   ·   {} missed budgets   ·   {} watchdogs",
@@ -350,7 +340,7 @@ impl Viewer {
             metrics.missed_budgets,
             metrics.watchdogs,
         ));
-        ui.collapsing("Timing details", |ui| {
+        egui::ScrollArea::horizontal().show(ui, |ui| {
             egui::Grid::new(ui.scope_id().with("match_timing"))
                 .striped(true)
                 .show(ui, |ui| {
@@ -382,6 +372,68 @@ impl Viewer {
                 ui.label(format!("Last replacement {:.2} s", time as f64 / 1e9));
             }
         });
+    }
+
+    fn acknowledgement(&self, ui: &mut Ui) {
+        if let Some(outcome) = self.session.client.last_outcome() {
+            let result = if outcome.error.is_none() {
+                "applied"
+            } else {
+                "rejected"
+            };
+            ui.label(format!(
+                "Last command {result} at tick {} · revision {}",
+                outcome.tick, outcome.revision,
+            ));
+        }
+    }
+
+    pub(super) fn roster(
+        &mut self,
+        ui: &mut Ui,
+        frame: &Snapshot,
+        selected: Option<RobotId>,
+        backend: &RobotBackend,
+    ) {
+        ui.horizontal_wrapped(|ui| {
+            self.lease_button(ui, frame);
+            if frame.pinned_teams.is_some() && ui.button("Deploy robot code…").clicked() {
+                crate::remote::manager::request_deploy(ui.ctx());
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.worker_tab, WorkerTab::Players, "Players");
+            ui.selectable_value(&mut self.worker_tab, WorkerTab::Timing, "Timing");
+            ui.selectable_value(&mut self.worker_tab, WorkerTab::Match, "Match");
+        });
+        match self.worker_tab {
+            WorkerTab::Match => {
+                ui.separator();
+                ui.monospace(&self.session.address);
+                ui.strong("Session");
+                ui.monospace(&frame.session);
+                ui.strong("Private router");
+                ui.monospace(&frame.router);
+                ui.label("Use a trusted LAN. ROS-Z clients can write parameters without the match control lease.");
+                ui.separator();
+                ui.strong("Match settings");
+                ui.monospace(serde_json::to_string_pretty(&frame.settings).unwrap_or_default());
+                ui.strong("Backend binary");
+                ui.monospace(&frame.server_binary);
+                return;
+            }
+            WorkerTab::Timing => {
+                ui.separator();
+                self.timing(ui, frame);
+                return;
+            }
+            WorkerTab::Players => {}
+        }
+        let reference = frame
+            .players
+            .iter()
+            .filter(|player| !player.workspace)
+            .find_map(|player| player.build.as_ref());
         for player in &frame.players {
             ui.separator();
             ui.horizontal_wrapped(|ui| {
@@ -403,15 +455,8 @@ impl Viewer {
                 } else {
                     ui.label(format!("Tick {}", player.last_tick));
                 }
-                if let Some(build) = &player.build {
-                    ui.monospace(revision(build));
-                    if let Some(reference) = frame
-                        .players
-                        .iter()
-                        .find_map(|p| (!p.workspace).then_some(p.build.as_ref()).flatten())
-                    {
-                        differences(ui, reference, build);
-                    }
+                if let (Some(build), Some(reference)) = (&player.build, reference) {
+                    differences(ui, reference, build);
                 }
             });
             if let Some(status) = &player.status {
@@ -448,6 +493,7 @@ impl Viewer {
                         ui.monospace(scope);
                     }
                     if let Some(build) = &player.build {
+                        ui.monospace(revision(build));
                         fingerprints(ui, build);
                     }
                     let metrics = &player.metrics;
@@ -524,31 +570,30 @@ impl Viewer {
         }
     }
 
-    pub(super) fn dialogs(
+    pub(super) fn worker_panel(
         &mut self,
-        ui: &Ui,
+        ui: &mut Ui,
         frame: &Snapshot,
         selected: Option<RobotId>,
         backend: &RobotBackend,
     ) {
-        let window = |title: &'static str| {
-            egui::Window::new(title)
-                .id(ui.scope_id().with(title))
-                .default_width(430.)
-                .vscroll(true)
-        };
-        let mut open = self.show_workers;
-        window("Workers")
-            .open(&mut open)
-            .show(ui.ctx(), |ui| self.roster(ui, frame, selected, backend));
-        self.show_workers = open;
-        if let Some(replacement) = &frame.replacement {
-            window("Replace player").show(ui.ctx(), |ui| {
+        widgets::scene_panel(ui, "match_workers", 382., |ui| {
+            ui.spacing_mut().item_spacing.y = 5.;
+            if ui.visuals().dark_mode {
+                ui.visuals_mut().widgets.noninteractive.fg_stroke.color =
+                    egui::Color32::from_gray(202);
+            }
+            if let Some(replacement) = &frame.replacement {
+                ui.heading("Replace player");
                 let placement = &replacement.placement;
-                let [x,y,z] = placement.pose.position_m;
-                let forward = super::visual::transform(placement.pose).rotation * bevy::prelude::Vec3::X;
+                let [x, y, z] = placement.pose.position_m;
+                let forward =
+                    super::visual::transform(placement.pose).rotation * bevy::prelude::Vec3::X;
                 let heading = (-forward.z).atan2(forward.x).to_degrees();
-                ui.strong(format!("/{} · frozen at tick {} · {}", replacement.id, frame.tick, replacement.stage));
+                ui.strong(format!(
+                    "/{} · frozen at tick {} · {}",
+                    replacement.id, frame.tick, replacement.stage
+                ));
                 if let Some(previous) = frame.players.iter().find(|p| p.id == replacement.id) {
                     ui.label(format!("Current host {}", previous.host));
                     if let Some(build) = &previous.build {
@@ -558,51 +603,122 @@ impl Viewer {
                 }
                 if let Some(candidate) = &replacement.candidate {
                     ui.label(format!("Candidate {}", revision(candidate)));
-                    if let Some(previous) = frame.players.iter().find(|p| p.id == replacement.id)
-                        .and_then(|p| p.build.as_ref()) {
+                    if let Some(previous) = frame
+                        .players
+                        .iter()
+                        .find(|p| p.id == replacement.id)
+                        .and_then(|p| p.build.as_ref())
+                    {
                         differences(ui, previous, candidate);
                     }
                     ui.collapsing("Candidate fingerprints", |ui| fingerprints(ui, candidate));
                 }
-                if self.session.client.has_lease() && replacement.candidate.is_none()
-                    && let Some(command) = replacement_command(&self.session.address, replacement.id, &replacement.token) {
+                if self.session.client.has_lease()
+                    && replacement.candidate.is_none()
+                    && let Some(command) = replacement_command(
+                        &self.session.address,
+                        replacement.id,
+                        &replacement.token,
+                    )
+                {
                     ui.label("Start the new worker in its checkout");
-                    ui.add(egui::Label::new(RichText::new(&command).monospace()).selectable(true).wrap());
-                    if ui.button("Copy command").clicked() { ui.ctx().copy_text(command); }
+                    ui.add(
+                        egui::Label::new(RichText::new(&command).monospace())
+                            .selectable(true)
+                            .wrap(),
+                    );
+                    if ui.button("Copy command").clicked() {
+                        ui.ctx().copy_text(command);
+                    }
                     ui.weak("Add --host NAME to change the placement label.");
                 }
                 ui.separator();
-                ui.label(format!("Stand upright at ({x:.2}, {y:.2}, {z:.2}) m · heading {heading:.1}°"));
+                ui.label(format!(
+                    "Stand upright at ({x:.2}, {y:.2}, {z:.2}) m · heading {heading:.1}°"
+                ));
                 ui.weak("The new stack starts fresh. This player stops moving. The match stays paused after handover.");
-                if let Some(reason) = &placement.blocked { ui.colored_label(ui.visuals().warn_fg_color, reason); }
-                ui.add_enabled_ui(self.session.client.has_lease() && !self.session.stale(), |ui| {
-                    let mut reposition = placement.reposition;
-                    if ui.checkbox(&mut reposition, "Move to a vacant slot").changed() {
-                        self.send(Command::Reposition(reposition));
+                if let Some(reason) = &placement.blocked {
+                    ui.colored_label(ui.visuals().warn_fg_color, reason);
+                }
+                ui.add_enabled_ui(
+                    self.session.client.has_lease() && !self.session.stale(),
+                    |ui| {
+                        let mut reposition = placement.reposition;
+                        if ui
+                            .checkbox(&mut reposition, "Move to a vacant slot")
+                            .changed()
+                        {
+                            self.send(Command::Reposition(reposition));
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add_enabled(
+                                    replacement.ready && placement.blocked.is_none(),
+                                    Button::new("Commit replacement"),
+                                )
+                                .clicked()
+                            {
+                                self.send(Command::CommitReplacement);
+                            }
+                            if ui.button("Cancel replacement").clicked() {
+                                self.send(Command::CancelReplacement);
+                            }
+                        });
+                    },
+                );
+
+                ui.separator();
+            }
+            ui.horizontal(|ui| {
+                ui.heading("Workers");
+                let active = frame
+                    .players
+                    .iter()
+                    .filter(|p| p.instance.is_some())
+                    .count();
+                ui.label(format!("{active} of {} connected", frame.players.len()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button(icons::ICON_CLOSE.codepoint)
+                        .on_hover_text("Close workers")
+                        .clicked()
+                    {
+                        self.show_workers = false;
                     }
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(replacement.ready && placement.blocked.is_none(), Button::new("Commit replacement")).clicked() {
-                            self.send(Command::CommitReplacement);
-                        }
-                        if ui.button("Cancel replacement").clicked() {
-                            self.send(Command::CancelReplacement);
-                        }
-                    });
                 });
             });
+            self.roster(ui, frame, selected, backend);
+        });
+    }
+
+    pub(super) fn stop_overlay(&mut self, ui: &Ui, frame: &Snapshot) {
+        if !self.confirm_stop {
+            return;
         }
-        if self.confirm_stop {
-            window("Stop the match?").show(ui.ctx(), |ui| {
-                ui.label("This stops every player and finalizes worker recordings. Close the panel to leave the match running.");
-                ui.horizontal(|ui| {
-                    if ui.button("Keep running").clicked() { self.confirm_stop = false; }
-                    if ui.button("Stop match").clicked() {
-                        self.cancel_inputs();
-                        self.send(Command::Stop);
-                        self.confirm_stop = false;
-                    }
-                });
-            });
+        let allowed = self.session.client.has_lease()
+            && !self.session.stale()
+            && frame.phase != Phase::Stopped;
+        let response = egui::Modal::new(ui.scope_id().with("stop_match")).show(ui.ctx(), |ui| {
+            ui.set_width(380_f32.min((ui.ctx().content_rect().width() - 48.).max(160.)));
+            ui.heading("Stop the match?");
+            ui.add_space(6.);
+            ui.label("This ends the match for everyone and finalizes worker recordings. Close the simulator tab to leave it running.");
+            ui.add_space(16.);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let stop = ui.add_enabled(allowed, Button::new(
+                    RichText::new("Stop match").color(ui.visuals().error_fg_color)
+                )).clicked();
+                if ui.button("Keep running").clicked() {
+                    ui.close();
+                }
+                stop
+            }).inner
+        });
+        if response.inner {
+            self.send(Command::Stop);
+        }
+        if response.inner || response.should_close() || frame.phase == Phase::Stopped {
+            self.confirm_stop = false;
         }
     }
 }

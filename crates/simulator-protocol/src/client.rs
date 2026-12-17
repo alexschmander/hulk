@@ -336,6 +336,8 @@ mod tests {
             players: Vec::new(),
             scene: None,
             replacement: None,
+            deployment: None,
+            pinned_teams: Some(vec![]),
             error: None,
             metrics: Default::default(),
             operator: None,

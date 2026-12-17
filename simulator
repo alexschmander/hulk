@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+"""Manage distributed simulations through scripts/remote_workspace."""
+from tools.simulate.manager.cli import main
+
+if __name__ == "__main__":
+    main()

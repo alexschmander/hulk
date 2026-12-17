@@ -108,6 +108,33 @@ pub struct Replacement {
     pub candidate: Option<Build>,
 }
 
+/// Bind every slot to the exact instance seen before the build started.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DeploymentTarget {
+    pub id: RobotId,
+    pub instance: Option<String>,
+    pub host: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DeploymentPlan {
+    pub token: String,
+    pub binary: String,
+    pub models: String,
+    pub targets: Vec<DeploymentTarget>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Deployment {
+    pub plan: DeploymentPlan,
+    pub tick: u64,
+    /// Candidates admitted in PrimaryState::Initial at this tick, before
+    /// the first stationary observation of the live match.
+    pub ready: usize,
+    pub pending: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Distribution {
     pub count: u64,
@@ -204,6 +231,11 @@ pub struct Snapshot {
     pub players: Vec<Player>,
     pub scene: Option<scene::Scene>,
     pub replacement: Option<Replacement>,
+    #[serde(default)]
+    pub deployment: Option<Deployment>,
+    /// Absent on servers predating selective deployment.
+    #[serde(default)]
+    pub pinned_teams: Option<Vec<TeamId>>,
     pub error: Option<String>,
     pub metrics: Metrics,
     pub operator: Option<String>,
@@ -239,6 +271,9 @@ pub enum Command {
     Reposition(bool),
     CommitReplacement,
     CancelReplacement,
+    PrepareDeployment(DeploymentPlan),
+    CancelDeployment(String),
+    PinTeam(TeamId, bool),
     ResetMetrics,
 }
 
@@ -246,7 +281,10 @@ impl Command {
     pub fn needs_revision(&self) -> bool {
         matches!(
             self,
-            Self::Edit(_) | Self::Begin(_) | Self::PrepareReplacement(_)
+            Self::Edit(_)
+                | Self::Begin(_)
+                | Self::PrepareReplacement(_)
+                | Self::PrepareDeployment(_)
         )
     }
 }

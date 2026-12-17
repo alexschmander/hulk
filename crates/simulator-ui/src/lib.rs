@@ -79,6 +79,16 @@ pub fn keycap(ui: &mut Ui, key: &str) {
 /// Keep the field and the desk in the same pane. A narrow pane has more
 /// room for the field above the desk than next to it.
 pub fn referee_panel<R>(ui: &mut Ui, render: impl FnOnce(&mut Ui) -> R) -> R {
+    scene_panel(ui, "simulator_referee_desk", 310.0, render)
+}
+
+/// Keep long-running tools in a resizable tile alongside the field.
+pub fn scene_panel<R>(
+    ui: &mut Ui,
+    name: &'static str,
+    width: f32,
+    render: impl FnOnce(&mut Ui) -> R,
+) -> R {
     let frame = egui::Frame::new()
         .fill(ui.visuals().panel_fill)
         .inner_margin(egui::Margin::symmetric(10, 8));
@@ -90,14 +100,14 @@ pub fn referee_panel<R>(ui: &mut Ui, render: impl FnOnce(&mut Ui) -> R) -> R {
     };
     // Beside the scene when there is room, below it in narrow panels.
     if ui.available_width() >= 760.0 {
-        egui::Panel::right("simulator_referee_desk")
+        egui::Panel::right(name)
             .frame(frame)
-            .default_size(310.0)
+            .default_size(width)
             .size_range(260.0..=480.0)
             .show(ui, content)
             .inner
     } else {
-        egui::Panel::bottom("simulator_referee_desk_narrow")
+        egui::Panel::bottom(format!("{name}_narrow"))
             .frame(frame)
             .resizable(true)
             .default_size(240.0)

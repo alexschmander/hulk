@@ -17,6 +17,13 @@ use std::{
 };
 use viewport::Viewport;
 
+#[derive(PartialEq, Eq)]
+enum WorkerTab {
+    Players,
+    Timing,
+    Match,
+}
+
 pub(super) struct Viewer {
     session: Arc<Session>,
     frame: Option<Arc<Snapshot>>,
@@ -26,6 +33,7 @@ pub(super) struct Viewer {
     held: Option<Held>,
     steps: u64,
     show_workers: bool,
+    worker_tab: WorkerTab,
     show_desk: bool,
     decisions: referee::Arrivals,
     confirm_stop: bool,
@@ -50,6 +58,7 @@ impl Viewer {
             held: None,
             steps: 1,
             show_workers: false,
+            worker_tab: WorkerTab::Players,
             show_desk: false,
             decisions: Default::default(),
             confirm_stop: false,
@@ -73,10 +82,12 @@ impl Viewer {
     }
 
     fn can_edit(&self, frame: &Snapshot) -> bool {
-        !self.session.stale()
+        !self.confirm_stop
+            && !self.session.stale()
             && self.session.client.has_lease()
             && matches!(frame.phase, Phase::Running | Phase::Paused)
             && frame.replacement.is_none()
+            && !frame.deployment.as_ref().is_some_and(|d| d.pending)
     }
 
     pub fn toggle_pause(&mut self) {
@@ -116,6 +127,16 @@ impl Viewer {
             self.held = None;
             self.viewport = None;
             self.confirm_stop = false;
+        }
+        if let Some(replacement) = &frame.replacement
+            && self
+                .frame
+                .as_ref()
+                .and_then(|f| f.replacement.as_ref())
+                .is_none_or(|old| old.token != replacement.token)
+        {
+            self.show_desk = false;
+            self.show_workers = true;
         }
         self.decisions.observe(self.frame.as_deref(), &frame);
         self.frame = Some(frame.clone());
@@ -190,20 +211,46 @@ impl Viewer {
                 );
                 if ui.link("Review worker details").clicked() {
                     self.show_workers = true;
+                    self.worker_tab = WorkerTab::Players;
+                    self.show_desk = false;
+                }
+            });
+        }
+        if let Some(deployment) = frame.deployment.as_ref().filter(|d| d.pending) {
+            ui.horizontal_wrapped(|ui| {
+                ui.spinner();
+                ui.label(format!(
+                    "Deploying at tick {}   ·   {} of {} in Initial",
+                    deployment.tick,
+                    deployment.ready,
+                    deployment.plan.targets.len()
+                ));
+                if self.session.client.has_lease() && ui.button("Cancel deployment").clicked() {
+                    self.send(Command::CancelDeployment(deployment.plan.token.clone()));
                 }
             });
         }
         let selected = robot_id(&backend.namespace());
-        self.dialogs(ui, &frame, selected, backend);
+        self.stop_overlay(ui, &frame);
         let Some(scene) = &frame.scene else {
             egui::ScrollArea::vertical().show(ui, |ui| self.roster(ui, &frame, selected, backend));
             return;
         };
-        if let Some(game) = &scene.referee {
+        if let Some(game) = &scene.referee
+            && !self.confirm_stop
+        {
+            let was_open = self.show_desk;
             self.referee_keys(ui, &frame, game);
-            if self.show_desk {
-                self.referee_desk(ui, &frame, game, selected, backend);
+            if self.show_desk && !was_open {
+                self.show_workers = false;
             }
+        }
+        if self.show_workers {
+            self.worker_panel(ui, &frame, selected, backend);
+        } else if self.show_desk
+            && let Some(game) = &scene.referee
+        {
+            self.referee_desk(ui, &frame, game, selected, backend);
         }
         let rect = ui.available_rect_before_wrap();
         if !rect.is_finite() || rect.width() < 2. || rect.height() < 2. {
@@ -431,7 +478,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn referee_desk_reserves_space_beside_or_below_the_scene() {
+    async fn referee_and_worker_tiles_reserve_space_beside_or_below_the_scene() {
         let mut frame = snapshot();
         let id = frame.players[0].id;
         frame.scene.as_mut().unwrap().referee = Some(referee(id));
@@ -484,7 +531,18 @@ mod tests {
                 assert_eq!(scene.width(), full.width());
             }
             assert!(!scene.contains(button(&output, "Automatic calls")));
-            draw(&mut viewer, toggle(scene, &output));
+            draw(&mut viewer, click(button(&output, "Workers")));
+            let (workers, output) = draw(&mut viewer, vec![]);
+            assert!(viewer.show_workers && !viewer.show_desk);
+            assert!(!workers.contains(button(&output, "Timing")));
+            if width >= 760. {
+                assert!(workers.width() < full.width() - 240.);
+                assert_eq!(workers.height(), full.height());
+            } else {
+                assert!(workers.height() < full.height() - 100.);
+                assert_eq!(workers.width(), full.width());
+            }
+            draw(&mut viewer, click(button(&output, "Workers")));
             assert_eq!(draw(&mut viewer, vec![]).0, full);
         }
     }

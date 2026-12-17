@@ -398,6 +398,26 @@ async fn paused_handover_keeps_the_match_ball_and_penalty_and_uses_the_current_h
 }
 
 #[test]
+fn group_placement_rejects_an_overlap_without_changing_any_slot() {
+    let mut scene = fixture();
+    let slots: Vec<_> = scene.players.keys().copied().collect();
+    assert!(slots.len() >= 2);
+    let pose = scene.preview(slots[1], false).unwrap().pose;
+    let [x, y, _] = pose.position_m;
+    add_ball(&mut scene, [x, y, 0.53], [0.; 3]);
+    let before = capture(&scene);
+    let shared = scene.shared();
+    assert!(
+        scene
+            .commit_group_locked(&mut shared.lock(), &slots)
+            .is_err()
+    );
+    let after = capture(&scene);
+    assert_eq!(before.robots, after.robots);
+    assert_eq!(before.balls, after.balls);
+}
+
+#[test]
 fn any_of_ten_bodies_can_be_replaced_without_changing_the_other_nine() {
     let mut config = configuration(RefereeMode::External);
     config.robot_count = 5;

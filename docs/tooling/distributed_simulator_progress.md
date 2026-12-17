@@ -234,3 +234,71 @@ performed here from the physical-machine work still needed.
   combinations. The separate Rust library runs passed 5 motion, 43 worker,
   78 server, 128 local and 155 combined tests. These runs overlap. Physical
   multi-host timing and host-specific scheduling remain unverified.
+
+## 2026-12-16 21:54 UTC
+
+- Fetched `twix/simulator-integration` at `d81ff7938` and rebuilt Twix and
+  both release roles. Added the [manager CLI](../../tools/simulate/distributed/README.md#manage-a-match-from-a-checkout)
+  and [Twix setup workspace](../../tools/twix/REMOTE_SIMULATOR.md#start-or-restart-a-match).
+  Deployment goes through `scripts/remote_workspace`. The existing operator
+  connection carries live edits, playback and ordinary match shutdown.
+- Ran 115 plain Twix tests, 116 local-simulator Twix tests, 134 remote Twix
+  tests including the software Vulkan test, and 3 simulator-ui tests. The
+  Twix suites overlap. Clippy with warnings denied, Rust formatting, Ruff,
+  shell syntax and whitespace checks passed.
+- All 23 distributed Python tests passed with packaged roles. The live
+  [manager test](../../tools/simulate/tests/distributed/README.md#test-managed-deployment)
+  used disposable directories, a local SSH stand-in, real rsync, a private
+  network namespace and a second address on loopback. It checked scene
+  coordinates, advancing after handoff, status without syncing, preserving
+  the old match on a fingerprint mismatch, split restart and stale stop.
+  A separate SSH daemon on loopback verified a detached 1v1 localization
+  launch, status and shutdown through the real workspace script.
+- In Twix under Xvfb, dragged H1 and the ball, saved and ran a 5v5 preset,
+  checked the worker and referee tiles, cancelled a replacement, dismissed
+  and confirmed Stop, and restarted a 1v1 match from the 1024×728 layout.
+  Inspected setup at widths from 428 to 1280 pixels.
+- Physical multi-host startup, firewall configuration, host-specific
+  performance and real GPU behavior remain unverified. These runs used one
+  machine. No throughput conclusions follow from the loopback tests.
+
+## 2026-12-16 23:10 UTC
+
+- Implemented [live robot deployments](../../tools/simulate/distributed/README.md#deploy-code-to-a-live-match)
+  and the [Twix deployment editor](../../tools/twix/REMOTE_SIMULATOR.md#deploy-robot-code)
+  on `twix/simulator-integration`. The default updates all unpinned players
+  on their existing hosts. Scope and destination are independent. Remote
+  staging and launch use `scripts/remote_workspace`. Twix uses its own
+  operator connection for the handover.
+- The server checks all placements together and gates activation on every
+  candidate reaching `PrimaryState::Initial` at the frozen tick. A stationary
+  observation may immediately move a worker to the current referee state.
+  Verified that a live Ready referee, score, penalties, budgets, time, ball
+  and unselected instance survive the switch. Partial cancellation and a
+  rejected binary left the old roster usable.
+- The 23 distributed Python tests passed with both package options in the
+  [managed deployment test](../../tools/simulate/tests/distributed/README.md#test-managed-deployment).
+  They include a recorded split 5v5 deployment to a different build inside
+  a 5,000-tick advance. Legacy acceptance cases `controls`, `replacement`,
+  `penalty_swap` and `lost` passed. A real SSH daemon on loopback exercised
+  1v1 deploy, team pins, status and stop through the workspace script.
+- In a separate split run all ten changes landed at tick 1,184 and the
+  bounded advance stopped at tick 3,000. The MCAP audit passed for twenty
+  recordings with 2,050,147 samples and zero reported drops. An earlier
+  observer had exceeded the five-second idle timeout while the CLI ran.
+  The test now reconnects after CLI operations.
+- Tested native Twix with Xvfb and software Vulkan. Built and deployed
+  source with pinned opponents, moved a stack to the local checkout,
+  switched both robots during playback and verified inspection rebinding.
+  Built a fresh 5v5 match from source, cancelled a pending deployment,
+  verified the server acknowledgement, then redeployed all ten players.
+- Passed 135 remote Twix tests, 8 protocol tests, 82 physics role tests
+  and 48 robot role tests including the separately enabled frozen-clock
+  startup test. The role suites overlap. Skipped the manual MuJoCo timing
+  benchmark. Rust formatting, Ruff, shell syntax and whitespace checks
+  passed. Clippy passed for Twix, protocol and physics. The robot test
+  target retains an unrelated item-order warning in `src/reference.rs`.
+- All runs used one Linux machine. Separate workspace directories and
+  loopback addresses exercised placement. Physical LAN performance,
+  cross-host CPU placement and laptop hardware remain unverified. All
+  disposable matches are stopped. No live server was updated.

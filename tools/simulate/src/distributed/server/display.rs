@@ -20,6 +20,7 @@ impl Match {
             frame.error = self.failure.clone();
             frame.operator = self.operator.client();
             frame.replacement = None;
+            frame.deployment = self.deployment.clone();
             // Keep the accepted scene and motor sequences frozen. Recording
             // acknowledgements may still arrive while the workers drain.
             for player in &mut frame.players {
@@ -173,7 +174,9 @@ impl Match {
             limiting,
             players,
             scene,
-            replacement: self.replacement.as_ref().map(|swap| swap.preview.clone()),
+            replacement: self.replacement.as_ref().and_then(|swap| swap.preview()),
+            deployment: self.deployment.clone(),
+            pinned_teams: Some(self.pinned_teams.iter().copied().collect()),
             error: self.failure.clone().or_else(|| self.index_error.clone()),
             metrics,
             operator: self.operator.client(),

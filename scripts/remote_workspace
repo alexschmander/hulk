@@ -22,6 +22,8 @@ command: Command to execute on the remote machine
 Options:
 
   --remote <path>  Override remote workspace path
+  --no-sync        Use the existing checkout without changing its files
+  --quiet          Keep stdout and stdin for the command, without a PTY
   --return-file <file>  Path of file to be returned.
                         The file path must be relative to the repository.
                         Can be repeated to return multiple files.
@@ -38,7 +40,10 @@ regard for possible unsaved changes on the remote.
 __helpText__
 }
 
-remoteWorkspace="${REMOTE_WORKSPACE:-$(cat .REMOTE_WORKSPACE)}"
+remoteWorkspace="${REMOTE_WORKSPACE:-}"
+sync=true
+quiet=false
+ssh_flags=()
 files=()
 path=`realpath --relative-to="${BASEDIR}" "${INVOCATION_DIR}"`
 while true; do
@@ -50,6 +55,12 @@ while true; do
         --remote)
             shift
             remoteWorkspace=$1
+            ;;
+        --no-sync)
+            sync=false
+            ;;
+        --quiet)
+            quiet=true
             ;;
         --return-file)
             shift
@@ -65,7 +76,21 @@ while true; do
     esac
     shift
 done
-echo Using remote $(tput setaf 6)$remoteWorkspace$(tput sgr 0)
+if [[ -z "$remoteWorkspace" && -f .REMOTE_WORKSPACE ]]; then
+    remoteWorkspace=$(cat .REMOTE_WORKSPACE)
+fi
+if [[ "$remoteWorkspace" != ?*:?* || "$remoteWorkspace" == -* || $# == 0 ]]; then
+    echo "Expected a remote workspace (user@host:path) and command" >&2
+    exit 1
+fi
+progress=(--info=progress2)
+if "$quiet"; then
+    progress=()
+    ssh_flags+=(-T -o BatchMode=yes)
+    export RSYNC_RSH="${RSYNC_RSH:-ssh -o BatchMode=yes}"
+else
+    echo "Using remote $remoteWorkspace"
+fi
 
 # extract login information and remote path from workspace
 # assumes workspace path of this format: `user@domain:path/to/hulk/repo`
@@ -73,12 +98,13 @@ address="${remoteWorkspace%%:*}"
 remotePath="${remoteWorkspace#*:}"
 
 # Keep a remote target directory or symlink out of the source sync.
-rsync -rlpgoDhc --info progress2 --exclude='.git' --exclude='/target' --filter="dir-merge,- .gitignore" --delete . "$remoteWorkspace"
+if "$sync"; then
+    rsync -rlpgoDhc "${progress[@]}" --exclude='.git' --exclude='/target' --filter="dir-merge,- .gitignore" --delete . "$remoteWorkspace"
+fi
 
 # if stdout is a tty/pty, make ssh behave as one as well
-SSH_FLAGS=""
-if [ -t 1 ]; then
-    SSH_FLAGS="-t"
+if ! "$quiet" && [ -t 1 ]; then
+    ssh_flags+=(-t)
 fi
 
 # Quote each argument once for the remote login shell.
@@ -89,11 +115,13 @@ command="cd $(quote "$remotePath") && cd $(quote "$path") &&"
 for argument in "$@"; do
     command+=" $(quote "$argument")"
 done
-ssh $SSH_FLAGS "$address" "$command"
+ssh "${ssh_flags[@]}" "$address" "$command"
 
 if [ ${#files[@]} -gt 0 ]; then
     # fetch results
-    echo Returning files
-    printf '  %s\n' "${files[@]}"
-    printf '%s\n' "${files[@]}" | rsync -ahr --info=progress2 --files-from=- "$remoteWorkspace" .
+    if ! "$quiet"; then
+        echo Returning files
+        printf '  %s\n' "${files[@]}"
+    fi
+    printf '%s\n' "${files[@]}" | rsync -ahr "${progress[@]}" --files-from=- "$remoteWorkspace" .
 fi

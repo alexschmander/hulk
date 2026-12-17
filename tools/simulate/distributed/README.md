@@ -10,6 +10,200 @@ the match and write parameters. The protocol provides no user authentication or
 encryption. The operator lease controls simulator commands only. Keep the match
 and its private ROS-Z router off public networks and live robot networks.
 
+## Manage a match from a checkout
+
+Run `./twix --manage-simulator` to open [Match setup](../../twix/REMOTE_SIMULATOR.md#start-or-restart-a-match).
+Twix runs the same `./simulator` CLI as the examples below. The default preset
+is a 5v5 match with the localization profile, automatic referee, middle field
+and a 16× speed limit. Physics and all ten robot stacks run on the server.
+
+**Use a dedicated directory for each workspace.** Start, restart and deploy use
+[`scripts/remote_workspace`](../../../scripts/remote_workspace) to mirror
+the current checkout, including local source edits. Its `rsync --delete`
+removes remote-only source files. Never point it at a home directory or a
+checkout containing work you want to keep. The script excludes the root
+`target/` directory, which holds managed sessions and recordings.
+
+Install Python 3.11 or newer, rsync and tar. Configure noninteractive SSH
+access from the laptop. The Linux server needs the [build environment below](#build-each-role)
+in its noninteractive shell, including Cargo and the MuJoCo and ONNX Runtime
+dependencies. Fetch Git LFS assets in the laptop checkout before deployment.
+The CLI uses `--remote`, then `REMOTE_WORKSPACE`, then the repository's
+`.REMOTE_WORKSPACE` file. Use a path relative to the SSH home or an absolute path.
+
+```sh
+export REMOTE_WORKSPACE=operator@sim-a:hulk-simulation
+./twix --manage-simulator
+```
+
+For the same workflow at the terminal, create a local file, deploy it, and
+use the address printed by the CLI to attach. The example uses two players
+per side. `plan` is local and `--save` only creates a new file.
+
+```sh
+./simulator plan --hulks 2 --opponents 2 --profile localization \
+    --location hsl_middle --competition middle --referee automatic \
+    --ball-at=1,0 --pose hulks/1=-2,0,45 --save formation.toml
+./simulator start --scenario formation.toml
+./simulator status
+# Use the actual host and port printed by start.
+./twix --connect-simulator sim-a:7600
+```
+
+The CLI builds separate release binaries in the server workspace and stages
+their runtime files. To use an existing [role package](#install-on-other-linux-hosts),
+give `--package target/roles` on each start or restart. This path is on the
+server and must contain both `server/` and `robot/`. The checkout still syncs.
+The server binds the SSH server's IPv4 address on port 7600 by default.
+Choose `--listen auto:0` for a free port, or give a reachable IPv4 address and
+port on a multihomed server. The private router and relay select free ports.
+Use `--router-port` and `--relay-port` to specify them.
+
+### Save and place players
+
+Load a local TOML file or a bundled preset with `--scenario`. The presets
+`colocated`, `match`, `developer` and `local` describe groups and players.
+Even the small `local` preset runs on the specified remote workspace.
+Use `./simulator plan --help` for available overrides. All players use the
+same profile. Choose a preset with `--profile` or supply a custom combination
+such as `--estimators filtering,body_state`. `--workspace-player hulks/3`
+permits a different build for that slot during [replacement](../../twix/REMOTE_SIMULATOR.md#replace-one-player).
+The managed launch starts that player on the reference build too.
+
+The existing manifest sections accept two optional additions in a saved
+scenario. The CLI keeps these sections out of the server manifest. Positions
+are field coordinates in metres, with headings in degrees about the vertical
+axis. Unspecified players retain their touchline starts. The CLI places the
+ball and players at tick zero through the server's edit commands, waits for
+the paused clocks to agree and releases control before Twix attaches.
+
+```toml
+[server]
+listen = "auto:7600"
+threads = 1
+router_port = 0
+relay_port = 0
+
+[scene]
+ball = [1.0, 0.0]
+
+[scene.robots]
+"hulks/1" = [-2.0, 0.0, 45.0]
+```
+
+For a split match, map each additional placement group to a separate
+workspace. The unassigned group runs with physics. This example puts the
+opponents on a second machine.
+
+```sh
+./simulator start --scenario match --record \
+    --worker compute_b=operator@sim-b:hulk-simulation
+```
+
+The CLI transfers the server's robot package through the workspace script
+and starts the same build on each worker. The laptop briefly stages the
+archive. Each worker writes its own recordings. Hosts must be able to run
+the same binaries and reach the advertised endpoints. Workspace addresses
+and package paths stay outside the preset. Repeat them when restarting.
+
+### Manage the session
+
+Each server workspace tracks one managed session under
+`target/managed-simulator/`. A run directory contains the resolved
+`scenario.toml`, server manifest, logs and role outputs. Keep previous
+directories for post-match analysis or remove them after those sessions end.
+Check status after the first deployment. Status and stop use the script's
+`--no-sync` mode. They leave manually launched matches alone.
+
+```sh
+./simulator status --json
+./simulator restart --session SESSION_ID --profile filtering
+./simulator stop --session NEW_SESSION_ID
+```
+
+Restart uses the previous starting scenario unless supplied another one.
+It checks the requested session and prepares the build before ending the
+old match. A restart always starts a fresh match. If startup fails after
+the old server exits, inspect the logs and start again. The session guard
+prevents a stale command from ending someone else's newer match.
+
+Twix uses the existing live connection for play, pause, referee calls,
+scene edits, robot inspection, replacement and **Stop match**. These controls
+do not sync files. The CLI's status and stop commands work independently of Twix.
+All subcommands support `--json` on stdout and send progress to stderr.
+Twix passes its edited configuration with `--scenario -` as JSON on stdin.
+
+### Deploy code to a live match
+
+Use **Settings → Deploy robot code…** in Twix or release control in **Workers**
+before using the terminal. By default, `deploy` builds the current checkout
+on the server and replaces **every unpinned robot on its current host**.
+The server process, field, roster, profile and referee stay in place.
+Use `restart` to change the starting scenario or the server executable.
+
+```sh
+./simulator deploy
+./simulator deploy --team hulks
+./simulator deploy --player hulks/1 --player opponents/2
+./simulator status
+```
+
+Keep the opponents on a particular build for the current match by deploying
+that build and pinning it. Pinning requires a common binary and model digest
+on that team. The server rejects explicit changes to pinned teams, including
+manual replacements. Pins end when the match ends.
+
+```sh
+./simulator deploy --team opponents --package target/baseline-roles
+./simulator pin opponents
+./simulator deploy
+./simulator unpin opponents
+```
+
+Repeat the `--worker` mappings for additional groups when deploying to a
+split match. Each group needs its own dedicated workspace. The one unmapped
+group runs on the server. Choose `--host` to change placement. Use `--local`
+to build in this checkout and run the selected whole stacks here. This needs
+the Linux worker build environment and access to the match, router and relay.
+The host label `laptop` identifies this placement. A later deployment to
+current hosts checks this checkout for the local instance before using it.
+
+```sh
+./simulator deploy --worker compute_b=operator@sim-b:hulk-simulation
+./simulator deploy --player hulks/3 --local
+./simulator deploy --player hulks/3 --host compute_a \
+    --worker compute_b=operator@sim-b:hulk-simulation
+```
+
+The CLI uses `scripts/remote_workspace` for remote sync, packaging, transfers
+and process launch. It builds once and distributes the same robot package,
+including to any existing laptop players in a mixed deployment. To skip the
+build, give `--package` a directory containing `robot/` on the build host.
+Use `--server ADDRESS` to target a live server directly and `--session ID` to
+guard against attaching to a different match. A remote build still needs a
+workspace. The managed CLI uses the live viewer protocol for the handover.
+Twix runs the same CLI and keeps its existing connection and lease.
+
+The match can keep playing while the package is built and distributed. The
+server then pauses at a completed tick. Each candidate runs the normal
+`Damping → Prepare → Initial` startup privately. The server checks its
+primary state, clock, fresh motor command, binary, models and compatibility.
+It checks all new poses together before switching any robot. Each selected
+robot stands upright at its current field position and heading, with fresh
+joints, zero velocity and fresh internal state. The first observation can
+immediately move it from `Initial` to the live referee state. Ball motion,
+score, penalties, match time and unselected stacks carry over. Each new
+worker starts its own recording when recording is enabled.
+
+If standing upright causes a collision, move the obstruction and retry.
+If a candidate fails, the operator disconnects or the 90-second group
+deadline expires before the switch, the old roster remains paused. A
+successful deployment restores the previous playback mode, including any
+remaining steps of a bounded advance. Inspect the live assignments, builds
+and previous deployment with `./simulator status --json`. A deployment has
+its own directory under `target/managed-simulator/` on each participating
+host, named for the token in the deployment report.
+
 ## Build each role
 
 Use the repository Rust toolchain, locked dependencies and the normal Linux
@@ -229,6 +423,10 @@ When editing the ball from the selected robot's simulator parameters, the
 server applies the change to the shared physics model and mirrors it to the
 other workers. Observation settings remain local to the selected player.
 
+For ordinary code updates, [deploy to a live match](#deploy-code-to-a-live-match).
+The following manual workflow gives you a placement preview and explicit
+commit for one player.
+
 1. Build the new worker in the development checkout while the old one runs.
    In Twix select the player and choose **Replace…**. The server pauses at a
    completed tick, releases held inputs and previews an upright placement.
@@ -355,8 +553,9 @@ Grouping requires at least four assigned players, at least eight available
 physical cores after the reservation, and at least three cores per two players
 on average. Each L3 must have at least two players. The groups require
 uniform SMT widths and L3 domains that differ by at most one available core.
-Missing topology, restricted CPU masks, reduced available parallelism, and
-paused replacement workers fall back to the usual worker scheduling.
+Deployments that retain the original host label keep this grouping. Missing
+topology, restricted CPU masks, reduced available parallelism, moves and
+manual replacements without an explicit host use normal worker scheduling.
 
 Grouping can improve throughput but can increase the wait for the slowest
 robot under uneven load. To let all workers share the available CPUs, pass

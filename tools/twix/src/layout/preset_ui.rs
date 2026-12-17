@@ -1,7 +1,7 @@
 use std::{fs, path::PathBuf};
 
 use eframe::egui::{
-    self, Align, Button, Context, Id, Key, Modal, Rect, RichText, TextEdit, Ui, Window, vec2,
+    self, Align, Button, Context, Id, Key, Modal, Rect, RichText, TextEdit, Ui, vec2,
 };
 use egui_material_icons::icons;
 use egui_tiles::TileId;
@@ -113,7 +113,7 @@ impl PresetUi {
     }
 
     pub fn dialog_open(&self) -> bool {
-        self.save_dialog.is_some() || self.delete.is_some()
+        self.save_dialog.is_some() || self.delete.is_some() || self.error.is_some()
     }
 
     pub fn dialogs(&mut self, context: &Context) {
@@ -225,13 +225,15 @@ impl PresetUi {
             }
         }
         if let Some(error) = &self.error {
-            let mut open = true;
-            Window::new("Layout error")
-                .open(&mut open)
-                .show(context, |ui| {
-                    ui.label(error);
-                });
-            if !open {
+            let response = Modal::new(Id::unique("layout-error")).show(context, |ui| {
+                ui.set_max_width(420.);
+                ui.heading("Layout error");
+                ui.label(error);
+                if ui.button("Dismiss").clicked() {
+                    ui.close();
+                }
+            });
+            if response.should_close() {
                 self.error = None;
             }
         }

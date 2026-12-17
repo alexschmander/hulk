@@ -63,6 +63,15 @@ impl TwixLayout {
     }
 
     #[cfg(feature = "remote-simulator")]
+    pub fn hide_match(&mut self) {
+        for (_, tile) in self.tree.tiles.iter_mut() {
+            if let egui_tiles::Tile::Pane(SelectablePanel::SimulatorPanel(panel)) = tile {
+                panel.on_hidden();
+            }
+        }
+    }
+
+    #[cfg(feature = "remote-simulator")]
     pub fn detach_match(&mut self) {
         for (_, tile) in self.tree.tiles.iter_mut() {
             if let egui_tiles::Tile::Pane(SelectablePanel::SimulatorPanel(panel)) = tile {

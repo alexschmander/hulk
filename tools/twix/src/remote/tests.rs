@@ -34,8 +34,10 @@ fn player(instance: &str) -> Player {
 pub(crate) fn snapshot() -> Snapshot {
     let mut field = serde_json::to_value(FieldDimensions::SPL_2025).unwrap();
     field["goal_height"] = 1.5.into();
-    let mut pose = Pose::default();
-    pose.position_m = [-2., 1., 0.6];
+    let pose = Pose {
+        position_m: [-2., 1., 0.6],
+        ..Default::default()
+    };
     let scene = Scene {
         visual_version: VISUAL_VERSION,
         sampled_tick: 10,
@@ -80,6 +82,8 @@ pub(crate) fn snapshot() -> Snapshot {
         players: vec![player("old")],
         scene: Some(scene),
         replacement: None,
+        deployment: None,
+        pinned_teams: Some(vec![]),
         error: None,
         metrics: Default::default(),
         operator: None,

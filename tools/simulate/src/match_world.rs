@@ -353,11 +353,67 @@ impl MatchWorld {
             return Err(eyre!("{reason}"));
         }
         ensure!(placement == &checked, "Placement changed, preview it again");
-        world.commit_preview(data, entity);
+        world.commit_preview(data, [entity]);
         if let Some(referee) = self.team.referee() {
             referee.placed(id, checked.pose);
         }
         Ok(())
+    }
+
+    /// Validate the joint result on one copy. Two players standing up together
+    /// may collide even when both individual previews were clear.
+    fn stage_group(&self, world: &MujocoWorld, ids: &[RobotId]) -> Result<(Vec<Placement>, Data)> {
+        ensure!(
+            world.mode == SimulationMode::Paused,
+            "Pause before deployment"
+        );
+        let mut data = world.data().clone();
+        let mut placements = Vec::new();
+        for &id in ids {
+            let entity = self.player(id)?;
+            let current = world
+                .object_pose(entity)
+                .ok_or_else(|| eyre!("Unbound player {id}"))?;
+            RobotBinding::new(&data, &prefix(entity))?.reset_joints(&mut data);
+            let pose = world
+                .ground_preview(&mut data, entity, upright(current))
+                .map_err(|error| eyre!(error))?;
+            placements.push(Placement {
+                id,
+                pose: to_pose(pose),
+                reposition: false,
+                blocked: None,
+            });
+        }
+        for &id in ids {
+            if let Some(reason) =
+                placement_conflict(&data, self.player(id)?, &self.players, &world.balls)?
+            {
+                return Err(eyre!(
+                    "{id}: {reason}. Move the object or player before deploying"
+                ));
+            }
+        }
+        Ok((placements, data))
+    }
+
+    pub(crate) fn preview_group(&self, ids: &[RobotId]) -> Result<Vec<Placement>> {
+        Ok(self.stage_group(&self.shared().lock(), ids)?.0)
+    }
+
+    pub(crate) fn commit_group_locked(
+        &self,
+        world: &mut MujocoWorld,
+        ids: &[RobotId],
+    ) -> Result<Vec<Placement>> {
+        let (placements, data) = self.stage_group(world, ids)?;
+        world.commit_preview(data, ids.iter().map(|id| self.players[id]));
+        if let Some(referee) = self.team.referee() {
+            for placement in &placements {
+                referee.placed(placement.id, placement.pose);
+            }
+        }
+        Ok(placements)
     }
 }
 

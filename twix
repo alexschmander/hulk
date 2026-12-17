@@ -4,7 +4,7 @@ THIS_DIRECTORY="$(dirname "$(readlink -f "$0")")"
 
 features=()
 for argument in "$@"; do
-    if [[ "$argument" == --connect-simulator || "$argument" == --connect-simulator=* ]]; then
+    if [[ "$argument" == --manage-simulator || "$argument" == --connect-simulator || "$argument" == --connect-simulator=* ]]; then
         features=(--features remote-simulator)
         break
     elif [[ "$argument" == --simulator ]]; then

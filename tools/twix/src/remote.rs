@@ -15,6 +15,7 @@ use std::{
 use tokio::runtime::Handle;
 use tokio_util::task::AbortOnDropHandle;
 
+pub mod manager;
 #[cfg(test)]
 pub(crate) mod tests;
 

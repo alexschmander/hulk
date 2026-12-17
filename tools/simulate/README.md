@@ -1,7 +1,9 @@
 # Simulator in Twix
 
 To keep physics and robot compute off your laptop, follow the
-[trusted-LAN setup](distributed/README.md). It covers the headless server,
+[trusted-LAN setup](distributed/README.md#manage-a-match-from-a-checkout).
+Use `./twix --manage-simulator` or `./simulator` to configure a match and
+deploy it through `scripts/remote_workspace`. The guide covers the headless server,
 separately installed workers and replacing one player from a local checkout.
 Use the [remote Twix guide](../twix/REMOTE_SIMULATOR.md) to attach and inspect
 a running match. The rest of this page describes local operation.

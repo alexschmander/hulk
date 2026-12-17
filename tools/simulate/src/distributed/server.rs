@@ -203,6 +203,8 @@ pub fn run() -> Result<()> {
         pending: BTreeMap::new(),
         retiring: Vec::new(),
         replacement: None,
+        deployment: None,
+        pinned_teams: BTreeSet::new(),
         index,
         index_error: None,
         last_index: started,
@@ -266,6 +268,8 @@ struct Match {
     pending: BTreeMap<RobotId, Attempt>,
     retiring: Vec<Peer>,
     replacement: Option<Replacement>,
+    deployment: Option<simulator_protocol::Deployment>,
+    pinned_teams: BTreeSet<simulator_protocol::TeamId>,
     index: Index,
     index_error: Option<String>,
     last_index: Instant,
@@ -321,6 +325,9 @@ impl Match {
                     let result = self
                         .register(&claim, stream)
                         .map_err(|error| format!("{error:#}"));
+                    if let Err(reason) = &result {
+                        self.reject_claim(&claim, reason);
+                    }
                     if let Err(crossbeam_channel::SendError(Ok(ticket))) = grant.send(result) {
                         self.prepared(
                             &ticket.instance,
