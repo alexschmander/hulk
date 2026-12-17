@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use simulator_protocol::{Build, Deployment, Snapshot, TeamId};
 use std::{
     collections::BTreeMap,
-    fs,
+    env, fs,
+    io::{self, IsTerminal},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -46,6 +47,7 @@ pub struct Manager {
     root: PathBuf,
     workspaces: Workspaces,
     progress: Arc<dyn Fn(String) + Send + Sync>,
+    cargo_color: &'static str,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -110,8 +112,28 @@ impl Manager {
             root,
             workspaces,
             progress: Arc::new(progress),
+            cargo_color: "never",
         }
     }
+
+    /// Resolve Cargo's color mode at the terminal before piping build output
+    /// through the workspace transport. GUI callbacks receive plain text.
+    pub fn with_stderr(root: PathBuf, workspaces: Workspaces) -> Self {
+        let mut manager = Self::new(root, workspaces, |line| eprintln!("{line}"));
+        manager.cargo_color = match env::var("CARGO_TERM_COLOR").as_deref() {
+            Ok("always") => "always",
+            Ok("never") => "never",
+            _ if io::stderr().is_terminal()
+                && env::var("TERM").as_deref() != Ok("dumb")
+                && env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()) =>
+            {
+                "always"
+            }
+            _ => "never",
+        };
+        manager
+    }
+
     fn log(&self, msg: impl Into<String>) {
         (self.progress)(msg.into());
     }

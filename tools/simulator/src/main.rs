@@ -352,7 +352,7 @@ fn run() -> Result<()> {
             );
         }
     }
-    let manager = Manager::new(root.clone(), workspaces, |line| eprintln!("{line}"));
+    let manager = Manager::with_stderr(root.clone(), workspaces);
     let status = matches!(cli.action, Action::Status);
     let pin = matches!(cli.action, Action::Pin(_));
     let report = match cli.action {

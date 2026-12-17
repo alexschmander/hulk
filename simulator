@@ -1,4 +1,4 @@
 #!/usr/bin/env -S bash -e
 
 THIS_DIRECTORY="$(dirname "$(readlink -f "$0")")"
-exec cargo run --quiet --locked --manifest-path="${THIS_DIRECTORY}/tools/simulator/Cargo.toml" --bin simulator -- "$@"
+exec cargo run --locked --manifest-path="${THIS_DIRECTORY}/tools/simulator/Cargo.toml" --bin simulator -- "$@"

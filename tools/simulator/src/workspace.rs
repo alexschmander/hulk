@@ -95,6 +95,12 @@ impl Manager {
             cmd.arg("--return-file")
                 .arg(file.0.strip_prefix(&self.root)?);
         }
+        // SSH must keep JSON on stdout and progress on stderr. A remote
+        // PTY would merge the two, so pass the caller's color mode explicitly.
+        if matches!(action, "start" | "stage") {
+            cmd.arg("env")
+                .arg(format!("CARGO_TERM_COLOR={}", self.cargo_color));
+        }
         cmd.args(["tools/simulator/host", action]).args(options);
         if action == "candidates"
             && let Some(run) = input.and_then(|v| v["run"].as_str())

@@ -10,7 +10,7 @@ case "$1" in
         if [[ -n ${2:-} && -x "$2/simulator-host" ]]; then
             source_binary="$2/simulator-host"
         else
-            cargo build --locked --quiet -p simulator-manager --bin simulator-host
+            cargo build --locked -p simulator-manager --bin simulator-host
             source_binary="${CARGO_TARGET_DIR:-target}/debug/simulator-host"
         fi
         cp "$source_binary" "$helper.tmp.$$"

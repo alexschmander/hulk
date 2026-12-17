@@ -274,6 +274,7 @@ impl Manager {
             }
             self.log(format!("Building {bin} in {}", self.root.display()));
             run(Command::new("cargo")
+                .env("CARGO_TERM_COLOR", self.cargo_color)
                 .args([
                     "build",
                     "--locked",
@@ -625,9 +626,7 @@ pub fn serve() -> Result<()> {
         package: request["package"].as_str().map(PathBuf::from),
         ..Default::default()
     };
-    let manager = Manager::new(env::current_dir()?, workspaces, |message| {
-        eprintln!("{message}")
-    });
+    let manager = Manager::with_stderr(env::current_dir()?, workspaces);
     let run = request["run"].as_str().unwrap_or_default();
     let result = match action.as_str() {
         "stage" => {
