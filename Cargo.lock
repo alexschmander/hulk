@@ -9462,6 +9462,8 @@ dependencies = [
  "coordinate_systems",
  "crossbeam-channel",
  "eframe",
+ "egui_bevy",
+ "egui_material_icons",
  "enum-map 2.7.3",
  "fall_detection",
  "field_mark_association",
