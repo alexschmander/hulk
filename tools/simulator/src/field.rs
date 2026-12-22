@@ -79,6 +79,17 @@ impl FieldConfiguration {
         names.sort();
         Ok(names)
     }
+    /// Every location with its field.
+    #[cfg(test)]
+    pub fn all() -> Vec<(String, Self)> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../etc/parameters");
+        let locations = Self::locations(&root).unwrap().into_iter();
+        let load = |name: String| {
+            let field = Self::load(&root, &name).unwrap();
+            (name, field)
+        };
+        locations.map(load).collect()
+    }
     pub fn load(root: &Path, location: &str) -> Result<Self> {
         ensure!(
             Path::new(location).components().count() == 1
