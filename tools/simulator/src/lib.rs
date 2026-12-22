@@ -28,6 +28,7 @@ mod sensors;
 mod simulated_sdk;
 mod simulation;
 mod telemetry;
+mod theme;
 pub mod transport;
 mod whistle;
 

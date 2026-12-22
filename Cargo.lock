@@ -9461,6 +9461,7 @@ dependencies = [
  "controller_handler",
  "coordinate_systems",
  "crossbeam-channel",
+ "eframe",
  "enum-map 2.7.3",
  "fall_detection",
  "field_mark_association",

@@ -25,6 +25,7 @@ color-eyre = { workspace = true }
 crossbeam-channel = "0.5"
 controller_handler = { workspace = true }
 coordinate_systems = { workspace = true }
+eframe = { workspace = true }
 enum-map = "2.7"
 fall_detection = { workspace = true }
 game_controller_autoreferee = { git = "https://github.com/RoboCup-HumanoidSoccerLeague/GameController", rev = "b2955dd83dda9bb610b4ef9f9eb6228e11e1f95d" }
