@@ -24,6 +24,8 @@ use types::time_wrapper::TimeWrapper;
 
 #[derive(Clone)]
 pub struct Configuration {
+    pub referee: crate::RefereeMode,
+    pub competition: crate::Competition,
     pub parameter_root: PathBuf,
     pub model_directory: PathBuf,
     pub router: Option<String>,
@@ -92,6 +94,7 @@ pub struct RobotStack {
     pub(crate) posture: ros_z::cache::Cache<types::fall_detection::FallDetection>,
     default_away: bool,
     game: Arc<ros_z::cache::Cache<FilteredGameControllerState>>,
+    game_state: ros_z::cache::Cache<Option<types::game_controller_state::GameControllerState>>,
     motion: ros_z::cache::Cache<MotionCommand>,
     emergency: ros_z::cache::Cache<()>,
     commands: watch::Receiver<crate::simulated_sdk::Control>,
@@ -240,6 +243,11 @@ impl RobotStack {
                 .build()
                 .await?,
         );
+        let game_state = node
+            .subscriber("game_controller_state")
+            .cache(1)
+            .build()
+            .await?;
         let motion = node
             .subscriber("behavior/motion_command")
             .cache(1)
@@ -352,6 +360,7 @@ impl RobotStack {
             safe_pose,
             posture,
             game,
+            game_state,
             motion,
             emergency,
             commands,
@@ -443,8 +452,33 @@ impl RobotStack {
         )?)
     }
 
+    pub fn jersey_color(&self, player: u8) -> Option<hsl_network_messages::TeamColor> {
+        let state = self.game_state.get_latest()?;
+        let team = &state.as_ref().as_ref()?.hulks_team;
+        Some(
+            if team
+                .goal_keeper_player_number
+                .is_some_and(|number| number as u8 + 1 == player)
+            {
+                team.goal_keeper_color.clone()
+            } else {
+                team.field_player_color.clone()
+            },
+        )
+    }
+
     pub fn led_color(&self) -> Option<booster::LedColor> {
         self.commands.borrow().led
+    }
+
+    pub(crate) fn received_second_half_initial(&self) -> bool {
+        use types::primary_state::PrimaryState;
+        self.game.get_latest().is_some_and(|game| {
+            game.half == hsl_network_messages::Half::Second
+                && game.game_state == types::filtered_game_state::FilteredGameState::Initial
+        }) && self.primary.get_latest().is_some_and(|primary| {
+            matches!(*primary, PrimaryState::Initial | PrimaryState::Penalized)
+        })
     }
 
     pub fn away(&self) -> bool {

@@ -567,6 +567,7 @@ impl PhysicsWorker {
             let mut states = RobotStates::new();
             let mut sensors = Sensors::default();
             let mut generation = None;
+            let mut match_started = false;
             let mut pending_frames = Vec::new();
             while !stopped.load(Ordering::Acquire) {
                 let started = Instant::now();
@@ -638,6 +639,18 @@ impl PhysicsWorker {
                         }
                         if !running {
                             world.forward();
+                        }
+                        // Publish the opening Ready state even when the scene starts paused.
+                        if (running || (ready && !match_started))
+                            && let Some(referee) = team.referee()
+                        {
+                            match_started = true;
+                            referee.update(
+                                &mut world,
+                                &members,
+                                &mut states,
+                                if running { period } else { Duration::ZERO },
+                            )?;
                         }
                         sensors.capture(
                             &world,

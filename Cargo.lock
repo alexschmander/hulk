@@ -2087,6 +2087,29 @@ dependencies = [
 
 [[package]]
 name = "bindgen"
+version = "0.69.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "271383c67ccabffb7381723dea0672a673f292304fcb45c01cc648c7a8d58088"
+dependencies = [
+ "bitflags 2.13.2",
+ "cexpr",
+ "clang-sys",
+ "itertools 0.12.1",
+ "lazy_static",
+ "lazycell",
+ "log",
+ "prettyplease",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "rustc-hash 1.1.0",
+ "shlex 1.3.0",
+ "syn 2.0.119",
+ "which",
+]
+
+[[package]]
+name = "bindgen"
 version = "0.71.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5f58bf3d7db68cfbac37cfc485a8d711e87e064c3d0fe0435b92f7a407f9d6b3"
@@ -4181,6 +4204,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "game_controller_autoreferee"
+version = "7.1.0-rc.1"
+source = "git+https://github.com/RoboCup-HumanoidSoccerLeague/GameController?rev=b2955dd83dda9bb610b4ef9f9eb6228e11e1f95d#b2955dd83dda9bb610b4ef9f9eb6228e11e1f95d"
+dependencies = [
+ "bitflags 2.13.2",
+ "enum-map 2.7.3",
+ "game_controller_core",
+]
+
+[[package]]
 name = "game_controller_core"
 version = "7.1.0-rc.1"
 source = "git+https://github.com/RoboCup-HumanoidSoccerLeague/GameController?rev=b2955dd83dda9bb610b4ef9f9eb6228e11e1f95d#b2955dd83dda9bb610b4ef9f9eb6228e11e1f95d"
@@ -4201,6 +4234,17 @@ dependencies = [
  "ros-z",
  "serde",
  "types",
+]
+
+[[package]]
+name = "game_controller_msgs"
+version = "7.1.0-rc.1"
+source = "git+https://github.com/RoboCup-HumanoidSoccerLeague/GameController?rev=b2955dd83dda9bb610b4ef9f9eb6228e11e1f95d#b2955dd83dda9bb610b4ef9f9eb6228e11e1f95d"
+dependencies = [
+ "anyhow",
+ "bindgen 0.69.5",
+ "bytes",
+ "game_controller_core",
 ]
 
 [[package]]
@@ -5030,7 +5074,7 @@ version = "0.1.0"
 dependencies = [
  "approx",
  "bincode 1.3.3",
- "bindgen",
+ "bindgen 0.71.1",
  "color-eyre",
  "coordinate_systems",
  "linear_algebra",
@@ -5463,6 +5507,15 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "itertools"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba291022dbbd398a455acf126c1e341954079855bc60dfdda641363bd6922569"
+dependencies = [
+ "either",
+]
+
+[[package]]
+name = "itertools"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186"
@@ -5849,6 +5902,12 @@ name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+
+[[package]]
+name = "lazycell"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "830d08ce1d1d941e6b30645f1a0eb5643013d835ce3779a5fc208261dbe10f55"
 
 [[package]]
 name = "leb128"
@@ -8020,6 +8079,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
+name = "prettyplease"
+version = "0.2.37"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "primal-check"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9392,10 +9461,13 @@ dependencies = [
  "controller_handler",
  "coordinate_systems",
  "crossbeam-channel",
+ "enum-map 2.7.3",
  "fall_detection",
  "field_mark_association",
+ "game_controller_autoreferee",
  "game_controller_core",
  "game_controller_filter",
+ "game_controller_msgs",
  "game_controller_state_filter",
  "geometry",
  "global_parameter_provider",
@@ -9435,6 +9507,7 @@ dependencies = [
  "search_suggestor",
  "serde",
  "serde_json",
+ "serde_yaml",
  "socket2 0.6.5",
  "support_foot_estimator",
  "team_ball_filter",
@@ -11339,6 +11412,18 @@ dependencies = [
  "half",
  "itertools 0.15.0",
  "num-traits",
+]
+
+[[package]]
+name = "which"
+version = "4.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "87ba24419a2078cd2b0f2ede2691b6c66d8e47836da3b6db8265ebad47afbfc7"
+dependencies = [
+ "either",
+ "home",
+ "once_cell",
+ "rustix 0.38.44",
 ]
 
 [[package]]
