@@ -841,9 +841,11 @@ checksum = "3a8241f3ebb85c056b509d4327ad0358fbbba6ffb340bf388f26350aeda225b1"
 name = "behavior_node"
 version = "0.1.0"
 dependencies = [
+ "approx",
  "color-eyre",
  "coordinate_systems",
  "filtering",
+ "geometry",
  "hsl_network_messages",
  "kinematics",
  "linear_algebra",
