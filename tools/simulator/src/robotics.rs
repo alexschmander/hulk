@@ -19,6 +19,8 @@ use types::{
 use crate::{
     observations::Frame, parameters::SimulatorParameters, profiles::Profile, robot_io::Observation,
 };
+#[cfg(test)]
+use types::time_wrapper::TimeWrapper;
 
 #[derive(Clone)]
 pub struct Configuration {
@@ -41,6 +43,7 @@ impl std::ops::Deref for Robotics {
     }
 }
 pub(crate) struct RobotSettings {
+    pub lease: Option<Arc<crate::Lease>>,
     pub player: hsl_network_messages::PlayerNumber,
     pub id: crate::RobotId,
     pub clock: Clock,
@@ -67,6 +70,7 @@ impl Robotics {
 
 pub struct RobotStack {
     owned_runtime: Option<Arc<crate::telemetry::RobotRuntime>>,
+    lease: Option<Arc<crate::Lease>>,
     runtime: Handle,
     context: Arc<Context>,
     _node: Arc<Node>,
@@ -327,6 +331,7 @@ impl RobotStack {
         }
         Ok(Self {
             owned_runtime: None,
+            lease: settings.lease,
             runtime,
             context,
             _node: node,
@@ -533,6 +538,17 @@ impl Drop for RobotStack {
         }
     }
 }
+
+#[cfg(test)]
+fn spawn_network(context: &Arc<Context>, tasks: &mut JoinSet<Result<()>>) {
+    for spec in crate::profiles::NETWORK {
+        tasks.spawn((spec.run)(context.clone()));
+    }
+}
+
+#[cfg(test)]
+#[path = "network_tests.rs"]
+mod network_tests;
 
 pub(crate) fn write_calibration(root: &std::path::Path) -> Result<()> {
     // Calibrate the unmodified checks against our SDK Prepare pose, not a recorded robot.

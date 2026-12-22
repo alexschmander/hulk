@@ -1,7 +1,11 @@
 //! Twix's simulator. All hardware substitutes and node wiring live in this tool.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+mod controller;
 mod demand;
 mod field;
+mod headless;
 mod network;
 mod team;
 pub use field::{BallSize, FieldConfiguration};
@@ -19,6 +23,7 @@ mod robotics;
 mod scene;
 mod sensors;
 mod simulated_sdk;
+mod simulation;
 mod telemetry;
 pub mod transport;
 mod whistle;
@@ -28,3 +33,11 @@ pub use robotics::Configuration;
 
 /// Global transport scope, including the otherwise unnamespaced Booster SDK.
 pub const ZENOH_NAMESPACE: &str = "hulk_simulator";
+
+static RUNNING: AtomicBool = AtomicBool::new(false);
+struct Lease;
+impl Drop for Lease {
+    fn drop(&mut self) {
+        RUNNING.store(false, Ordering::Release);
+    }
+}
