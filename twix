@@ -2,4 +2,13 @@
 
 THIS_DIRECTORY="$(dirname "$(readlink -f "$0")")"
 
-exec cargo run --locked --manifest-path="${THIS_DIRECTORY}/tools/twix/Cargo.toml" -- "$@"
+features=()
+for argument in "$@"; do
+    if [[ "$argument" == --simulator ]]; then
+        export MUJOCO_DOWNLOAD_DIR="${MUJOCO_DOWNLOAD_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mujoco-rs}"
+        features=(--features simulator)
+        break
+    fi
+done
+
+exec cargo run --locked --manifest-path="${THIS_DIRECTORY}/tools/twix/Cargo.toml" "${features[@]}" -- "$@"

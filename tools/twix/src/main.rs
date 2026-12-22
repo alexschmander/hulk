@@ -1,6 +1,6 @@
 use std::{env::current_dir, path::PathBuf, str::FromStr, sync::Arc};
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use color_eyre::{
     Result,
     eyre::{Context as _, ContextCompat as _},
@@ -33,6 +33,8 @@ mod backend;
 mod configuration;
 mod graph;
 mod layout;
+#[cfg(feature = "simulator")]
+mod namespace_discovery;
 mod panel;
 mod panels;
 mod presets;
@@ -42,6 +44,9 @@ mod selectable_panel_macro;
 mod topic_source;
 mod visuals;
 
+#[cfg(feature = "simulator")]
+use panels::simulator::SimulatorPanel;
+
 impl_selectable_panel!(
     TextPanel,
     ImagePanel,
@@ -50,7 +55,9 @@ impl_selectable_panel!(
     AudioPanel,
     BehaviorTreePanel,
     PlotPanel,
-    TimelinePanel
+    TimelinePanel,
+    #[cfg(feature = "simulator")]
+    SimulatorPanel
 );
 
 #[derive(Debug, Clone, clap::Parser)]
@@ -66,6 +73,10 @@ struct Arguments {
     #[arg(long, value_name = "ENDPOINT")]
     connect: Vec<String>,
 
+    /// Use the simulator's isolated transport instead of connecting to live robots.
+    #[arg(long, conflicts_with = "connect")]
+    simulator: bool,
+
     /// Alternative repository root for local Twix version checks.
     #[arg(long)]
     repository_root: Option<PathBuf>,
@@ -77,6 +88,10 @@ struct Arguments {
 
 impl Arguments {
     fn zenoh_config(&self) -> zenoh::Result<zenoh::Config> {
+        #[cfg(feature = "simulator")]
+        if self.simulator {
+            return Ok(simulator::transport::loopback_router_config());
+        }
         let mut config = self
             .config
             .as_deref()
@@ -91,15 +106,33 @@ impl Arguments {
         }
         Ok(config)
     }
+
+    fn transport_scope(&self) -> Result<Option<String>> {
+        if self.simulator {
+            #[cfg(feature = "simulator")]
+            return Ok(Some(simulator::ZENOH_NAMESPACE.to_owned()));
+            #[cfg(not(feature = "simulator"))]
+            color_eyre::eyre::bail!(
+                "This Twix build has no simulator. Install it with \
+                 `pepsi install twix --features simulator`."
+            );
+        }
+        Ok(None)
+    }
 }
 
 struct TwixApp {
     layout: TwixLayout,
     namespace_editor: String,
     _graph_repaint: ObservationRepaint,
+    namespace_focused: bool,
     visual: Visuals,
     backend: Arc<RobotBackend>,
     runtime: tokio::runtime::Runtime,
+    #[cfg(feature = "simulator")]
+    simulator_router: Option<Arc<RobotBackend>>,
+    #[cfg(feature = "simulator")]
+    pending_backend: Option<(String, tokio::task::JoinHandle<Result<RobotBackend>>)>,
 }
 
 impl TwixApp {
@@ -110,8 +143,22 @@ impl TwixApp {
         backend: Arc<RobotBackend>,
         configuration: Configuration,
     ) -> Self {
+        #[cfg(feature = "simulator")]
+        if arguments.simulator
+            && let Some(renderer) = &creation_context.wgpu_render_state
+        {
+            creation_context.egui_ctx.data_mut(|data| {
+                data.insert_temp(
+                    eframe::egui::Id::unique(panels::simulator::RENDER_STATE_ID),
+                    renderer.clone(),
+                )
+            });
+        }
         let namespace_editor = backend.namespace();
         let graph_repaint = ObservationRepaint::graph(&backend, creation_context.egui_ctx.clone());
+        if let Some(scope) = backend.transport_scope() {
+            log::info!("Zenoh transport namespace: {scope}");
+        }
 
         let layout = TwixLayout::load(
             creation_context.storage,
@@ -133,27 +180,100 @@ impl TwixApp {
         visual.set_visual(&creation_context.egui_ctx);
 
         Self {
+            #[cfg(feature = "simulator")]
+            simulator_router: (backend.transport_scope() == Some(simulator::ZENOH_NAMESPACE))
+                .then(|| backend.clone()),
+            #[cfg(feature = "simulator")]
+            pending_backend: None,
             layout,
             namespace_editor,
             _graph_repaint: graph_repaint,
+            namespace_focused: false,
             visual,
             backend,
             runtime,
+        }
+    }
+    fn namespace_completions(&self) -> Vec<String> {
+        #[cfg(feature = "simulator")]
+        if let Some(root) = &self.simulator_router {
+            return root.namespaces();
+        }
+        self.backend.namespaces()
+    }
+
+    #[cfg(feature = "simulator")]
+    fn synchronize_simulator_target(&mut self, context: &eframe::egui::Context) {
+        let Some(root) = &self.simulator_router else {
+            return;
+        };
+        let namespace = self.backend.namespace();
+        let number = simulator::robot_id(&namespace);
+        self.layout.select_simulator_robot(number);
+        let scope = number.map_or_else(
+            || simulator::ZENOH_NAMESPACE.to_owned(),
+            simulator::transport_scope,
+        );
+        if self
+            .pending_backend
+            .as_ref()
+            .is_some_and(|(pending, _)| *pending != scope)
+            && let Some((_, task)) = self.pending_backend.take()
+        {
+            task.abort();
+        }
+        if self
+            .pending_backend
+            .as_ref()
+            .is_some_and(|(_, task)| task.is_finished())
+        {
+            let (_, task) = self.pending_backend.take().unwrap();
+            match self.runtime.block_on(task) {
+                Ok(Ok(backend)) => {
+                    self.backend = Arc::new(backend);
+                    self._graph_repaint = ObservationRepaint::graph(&self.backend, context.clone());
+                    self.layout.reconnect(&self.backend, context);
+                }
+                Ok(Err(error)) => log::error!("Switching simulator connection: {error:#}"),
+                Err(error) => log::error!("Switching simulator task: {error}"),
+            }
+        }
+        if self.backend.transport_scope() != Some(scope.as_str()) && self.pending_backend.is_none()
+        {
+            let root = root.clone();
+            let requested_scope = scope.clone();
+            let repaint = context.clone();
+            self.pending_backend = Some((
+                scope,
+                self.runtime.spawn(async move {
+                    let result = root
+                        .connect_simulator_target(namespace, requested_scope)
+                        .await;
+                    repaint.request_repaint();
+                    result
+                }),
+            ));
         }
     }
 }
 
 impl App for TwixApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut Frame) {
-        let _runtime_guard = self.runtime.enter();
+        let runtime_handle = self.runtime.handle().clone();
+        let _runtime_guard = runtime_handle.enter();
         let context = ui.ctx().clone();
         let shortcuts_enabled = !self.layout.dialog_open();
 
         EguiPanel::top("top_bar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    // Follow namespace changes made elsewhere, e.g. by selecting a simulated
+                    // robot, unless the operator is editing the namespace.
+                    if !self.namespace_focused {
+                        self.namespace_editor = self.backend.namespace();
+                    }
                     ui.label("Namespace:");
-                    let namespaces = self.backend.namespaces();
+                    let namespaces = self.namespace_completions();
                     let namespace_response = ui
                         .add(
                             CompletionEdit::new(
@@ -170,6 +290,10 @@ impl App for TwixApp {
                             "Discovered namespaces. You can also enter a namespace manually.",
                         );
 
+                    self.namespace_focused = namespace_response.has_focus();
+                    if self.namespace_focused {
+                        context.request_repaint_after(std::time::Duration::from_millis(250));
+                    }
                     if (namespace_response.changed() || namespace_response.lost_focus())
                         && self.namespace_editor != self.backend.namespace()
                         && let Err(error) =
@@ -198,6 +322,9 @@ impl App for TwixApp {
         });
 
         self.backend.replay().update(&context, &self.backend);
+
+        #[cfg(feature = "simulator")]
+        self.synchronize_simulator_target(&context);
 
         CentralPanel::default().show(ui, |ui| {
             let layout = &mut self.layout;
@@ -268,9 +395,14 @@ fn setup_logger() -> Result<()> {
 }
 
 fn main() -> eframe::Result<()> {
+    let arguments = Arguments::parse();
+    let transport_scope = arguments.transport_scope().unwrap_or_else(|error| {
+        Arguments::command()
+            .error(clap::error::ErrorKind::InvalidValue, error.to_string())
+            .exit()
+    });
     color_eyre::install().expect("failed to install color-eyre");
     setup_logger().expect("failed to setup logger");
-    let arguments = Arguments::parse();
     let zenoh_config = arguments
         .zenoh_config()
         .map_err(eframe::Error::AppCreation)?;
@@ -306,9 +438,22 @@ fn main() -> eframe::Result<()> {
         .expect("failed to build Tokio runtime");
     let runtime_handle = runtime.handle().clone();
 
-    run_native(
-        "Twix",
-        NativeOptions::default(),
+    let options = NativeOptions::default();
+    #[cfg(feature = "simulator")]
+    let options = if arguments.simulator {
+        let mut options = options;
+        simulator::configure_renderer(&mut options);
+        options
+    } else {
+        options
+    };
+    let result = run_native(
+        if arguments.simulator {
+            "Twix Simulator"
+        } else {
+            "Twix"
+        },
+        options,
         Box::new(move |creation_context| {
             egui_extras::install_image_loaders(&creation_context.egui_ctx);
             egui_material_icons::initialize(&creation_context.egui_ctx);
@@ -317,9 +462,12 @@ fn main() -> eframe::Result<()> {
                 .clone()
                 .or_else(|| creation_context.storage?.get_string("namespace"))
                 .unwrap_or_else(|| "/".to_string());
-            let backend = runtime.block_on(RobotBackend::new(
+            let backend = runtime.block_on(RobotBackend::new_configured(
                 runtime_handle.clone(),
+                #[cfg(feature = "simulator")]
+                None,
                 namespace,
+                transport_scope.clone(),
                 zenoh_config,
             ))?;
             Ok(Box::new(TwixApp::create(
@@ -330,7 +478,12 @@ fn main() -> eframe::Result<()> {
                 configuration,
             )))
         }),
-    )
+    );
+    #[cfg(feature = "simulator")]
+    for error in simulator::finish_recordings() {
+        log::error!("{error}");
+    }
+    result
 }
 
 #[cfg(test)]
@@ -379,10 +532,64 @@ mod tests {
         let arguments = Arguments {
             namespace: None,
             config: None,
+            simulator: false,
             connect: vec!["not-an-endpoint".to_owned()],
             repository_root: None,
             clear: false,
         };
         assert!(arguments.zenoh_config().is_err());
+    }
+
+    #[test]
+    fn live_transport_is_the_default() {
+        let live = Arguments::try_parse_from(["twix", "/42"]).unwrap();
+        assert_eq!(live.namespace.as_deref(), Some("/42"));
+        assert_eq!(live.transport_scope().unwrap(), None);
+    }
+
+    #[cfg(feature = "simulator")]
+    #[test]
+    fn simulator_ignores_live_config_and_rejects_live_endpoints() {
+        let arguments = Arguments::parse_from(["twix", "--simulator", "--config", "missing.json5"]);
+        let config = serde_json::to_value(arguments.zenoh_config().unwrap()).unwrap();
+        assert_eq!(config["scouting"]["multicast"]["enabled"], false);
+        assert_eq!(config["mode"], "router");
+        assert_eq!(
+            config["listen"]["endpoints"],
+            serde_json::json!(["tcp/127.0.0.1:0"])
+        );
+        assert!(
+            Arguments::try_parse_from(["twix", "--simulator", "--connect", "tcp/127.0.0.1:7447"])
+                .is_err()
+        );
+    }
+
+    #[cfg(feature = "simulator")]
+    #[test]
+    fn simulator_is_a_binary_option_in_any_argument_position() {
+        for args in [
+            vec!["twix", "--simulator", "/hulks/1", "--clear"],
+            vec!["twix", "/hulks/1", "--clear", "--simulator"],
+        ] {
+            let arguments = Arguments::try_parse_from(args).unwrap();
+            assert_eq!(arguments.namespace.as_deref(), Some("/hulks/1"));
+            assert_eq!(
+                arguments.transport_scope().unwrap().as_deref(),
+                Some(simulator::ZENOH_NAMESPACE)
+            );
+        }
+    }
+
+    #[cfg(not(feature = "simulator"))]
+    #[test]
+    fn simulator_option_explains_how_to_install_support() {
+        let arguments = Arguments::try_parse_from(["twix", "--simulator"]).unwrap();
+        assert!(
+            arguments
+                .transport_scope()
+                .unwrap_err()
+                .to_string()
+                .contains("pepsi install twix --features simulator")
+        );
     }
 }

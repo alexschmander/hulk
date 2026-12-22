@@ -73,6 +73,10 @@ impl Behavior<SelectablePanel> for LayoutBehavior<'_> {
                 {
                     pane.toggle_pause();
                 }
+                if kind.full_bleed() {
+                    pane.ui(ui, panel_ui_context(self.backend, &self.egui_context));
+                    return clicked_in_pane;
+                }
                 eframe::egui::Frame::new()
                     .inner_margin(Margin::same(4))
                     .show(ui, |ui| {

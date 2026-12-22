@@ -1,9 +1,10 @@
 #[macro_export]
 macro_rules! impl_selectable_panel {
-    ($($name:ident),* $(,)?) => {
+    ($($(#[$attr:meta])* $name:ident),* $(,)?) => {
         #[allow(clippy::large_enum_variant)]
         pub enum SelectablePanel {
             $(
+                $(#[$attr])*
                 $name(Box<$name>),
             )*
         }
@@ -11,6 +12,7 @@ macro_rules! impl_selectable_panel {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum PanelKind {
             $(
+                $(#[$attr])*
                 $name,
             )*
         }
@@ -19,6 +21,7 @@ macro_rules! impl_selectable_panel {
             pub fn from_storage_id(storage_id: &str) -> color_eyre::Result<Self> {
                 match storage_id {
                     $(
+                        $(#[$attr])*
                         <$name as $crate::panel::Panel>::STORAGE_ID => Ok(Self::$name),
                     )*
                     _ => color_eyre::eyre::bail!("unknown panel storage id: {storage_id}"),
@@ -28,6 +31,7 @@ macro_rules! impl_selectable_panel {
             pub const fn display_name(self) -> &'static str {
                 match self {
                     $(
+                        $(#[$attr])*
                         Self::$name => <$name as $crate::panel::Panel>::DISPLAY_NAME,
                     )*
                 }
@@ -36,7 +40,17 @@ macro_rules! impl_selectable_panel {
             pub const fn icon(self) -> &'static str {
                 match self {
                     $(
+                        $(#[$attr])*
                         Self::$name => <$name as $crate::panel::Panel>::ICON,
+                    )*
+                }
+            }
+
+            pub const fn full_bleed(self) -> bool {
+                match self {
+                    $(
+                        $(#[$attr])*
+                        Self::$name => <$name as $crate::panel::Panel>::FULL_BLEED,
                     )*
                 }
             }
@@ -51,6 +65,7 @@ macro_rules! impl_selectable_panel {
             ) -> SelectablePanel {
                 match self {
                     $(
+                        $(#[$attr])*
                         Self::$name => SelectablePanel::$name(
                             Box::new(<$name as $crate::panel::Panel>::new(context))
                         ),
@@ -61,6 +76,7 @@ macro_rules! impl_selectable_panel {
             pub fn registered() -> &'static [Self] {
                 const PANELS: &[PanelKind] = &[
                     $(
+                        $(#[$attr])*
                         PanelKind::$name,
                     )*
                 ];
@@ -71,13 +87,13 @@ macro_rules! impl_selectable_panel {
         impl SelectablePanel {
             pub fn toggle_pause(&mut self) {
                 match self {
-                    $(Self::$name(panel) => <$name as $crate::panel::Panel>::toggle_pause(panel),)*
+                    $( $(#[$attr])* Self::$name(panel) => <$name as $crate::panel::Panel>::toggle_pause(panel),)*
                 }
             }
 
             pub fn focus_topic(&mut self) {
                 match self {
-                    $(Self::$name(panel) => <$name as $crate::panel::Panel>::focus_topic(panel),)*
+                    $( $(#[$attr])* Self::$name(panel) => <$name as $crate::panel::Panel>::focus_topic(panel),)*
                 }
             }
 
@@ -99,6 +115,7 @@ macro_rules! impl_selectable_panel {
             pub fn kind(&self) -> PanelKind {
                 match self {
                     $(
+                        $(#[$attr])*
                         Self::$name(_) => PanelKind::$name,
                     )*
                 }
@@ -107,6 +124,7 @@ macro_rules! impl_selectable_panel {
             pub fn save(&self) -> serde_json::Value {
                 let saved = match self {
                     $(
+                        $(#[$attr])*
                         Self::$name(panel) => $crate::panel::SavedPanel {
                             kind: <$name as $crate::panel::Panel>::STORAGE_ID.to_string(),
                             state: <$name as $crate::panel::Panel>::save(panel),
@@ -125,6 +143,7 @@ macro_rules! impl_selectable_panel {
             ) {
                 match self {
                     $(
+                        $(#[$attr])*
                         SelectablePanel::$name(panel) => {
                             <$name as $crate::panel::Panel>::header_ui(panel, ui, context)
                         },
@@ -139,6 +158,7 @@ macro_rules! impl_selectable_panel {
             ) {
                 match self {
                     $(
+                        $(#[$attr])*
                         SelectablePanel::$name(panel) => {
                             <$name as $crate::panel::Panel>::ui(panel, ui, context)
                         },

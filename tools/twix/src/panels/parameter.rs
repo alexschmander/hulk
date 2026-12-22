@@ -22,6 +22,7 @@ const REMOTE_PARAMETER_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct ParameterPanel {
     node_editor: String,
+    relative_node: Option<String>,
     node: String,
     path_editor: String,
     path: String,
@@ -166,6 +167,7 @@ impl Default for ParameterPanel {
     fn default() -> Self {
         Self {
             node_editor: String::new(),
+            relative_node: None,
             node: String::new(),
             path_editor: String::new(),
             path: String::new(),
@@ -194,15 +196,17 @@ impl Panel for ParameterPanel {
             .and_then(|value| serde_json::from_value::<SavedState>(value.clone()).ok())
             .unwrap_or_default();
 
-        Self {
-            node_editor: saved.node.clone(),
-            node: saved.node,
-            path_editor: saved.path.clone(),
-            path: saved.path,
-            layer_editor: saved.layer.clone(),
-            layer: saved.layer,
-            ..Default::default()
-        }
+        // A simulator's live layer belongs to one running robot only.
+        #[cfg(feature = "simulator")]
+        let saved = if context.backend.transport_scope().is_some() {
+            SavedState {
+                layer: String::new(),
+                ..saved
+            }
+        } else {
+            saved
+        };
+        Self::from_saved(saved, &context.backend.namespace())
     }
 
     fn header_ui(&mut self, ui: &mut Ui, context: PanelUiContext<'_>) {
@@ -340,7 +344,7 @@ impl Panel for ParameterPanel {
 
     fn save(&self) -> Value {
         json!({
-            "node": self.node,
+            "node": self.relative_node.as_ref().unwrap_or(&self.node),
             "path": self.path,
             "layer": self.layer,
         })
@@ -348,19 +352,24 @@ impl Panel for ParameterPanel {
 }
 
 impl ParameterPanel {
-    fn commit_node(&mut self, service_names: &[String], namespace: &str) -> bool {
-        let next = match resolve_parameter_node(service_names, namespace, &self.node_editor) {
-            Ok(node) => node,
-            Err(error) => {
-                self.status = Status::Error(format!("{error:#}"));
-                return false;
-            }
-        };
-        if next == self.node {
-            return false;
+    fn from_saved(saved: SavedState, namespace: &str) -> Self {
+        Self {
+            node: qualify_node(namespace, &saved.node),
+            relative_node: (!saved.node.starts_with('/')).then(|| saved.node.clone()),
+            node_editor: saved.node,
+            path_editor: saved.path.clone(),
+            path: saved.path,
+            layer_editor: saved.layer.clone(),
+            layer: saved.layer,
+            ..Default::default()
         }
-        self.apply_node_change(next);
-        true
+    }
+
+    fn commit_node(&mut self, service_names: &[String], namespace: &str) -> bool {
+        matches!(
+            self.validate_node_for_remote_action(service_names, namespace),
+            NodeRemoteAction::Changed
+        )
     }
 
     fn validate_node_for_remote_action(
@@ -376,6 +385,8 @@ impl ParameterPanel {
             }
         };
 
+        let input = self.node_editor.trim();
+        self.relative_node = (!input.starts_with('/')).then(|| input.to_owned());
         if next == self.node {
             NodeRemoteAction::Current
         } else {
@@ -1088,17 +1099,20 @@ where
         return Err(eyre!("select a parameter node"));
     }
 
-    let candidate = if input.starts_with('/') {
-        input.to_string()
-    } else {
-        format!("{}{}", completion_namespace_prefix(active_namespace), input)
-    };
-
+    let candidate = qualify_node(active_namespace, input);
     let nodes = parameter_nodes_from_service_names(services);
     if nodes.iter().any(|node| node == &candidate) {
         Ok(candidate)
     } else {
         Err(eyre!("parameter node not found: {input}"))
+    }
+}
+
+fn qualify_node(namespace: &str, input: &str) -> String {
+    if input.is_empty() || input.starts_with('/') {
+        input.to_owned()
+    } else {
+        format!("{}{input}", completion_namespace_prefix(namespace))
     }
 }
 
@@ -2164,6 +2178,29 @@ mod tests {
         assert_eq!(panel.clean_value_editor, panel.value_editor);
         assert_eq!(panel.value_revision, Some(9));
         assert_eq!(panel.effective_source_layer, "robot");
+    }
+
+    #[test]
+    fn relative_node_and_path_follow_the_robot_after_refresh() {
+        let saved = super::SavedState {
+            node: "behavior_node".into(),
+            path: "control.injected_motion_command".into(),
+            ..Default::default()
+        };
+        let mut panel = ParameterPanel::from_saved(saved, "/hulks/1");
+        assert_eq!(
+            panel.validate_node_for_remote_action(
+                &["/hulks/1/behavior_node/parameter/get_snapshot".into()],
+                "/hulks/1",
+            ),
+            NodeRemoteAction::Current
+        );
+        let restored = ParameterPanel::from_saved(
+            serde_json::from_value(panel.save()).unwrap(),
+            "/opponents/1",
+        );
+        assert_eq!(restored.node, "/opponents/1/behavior_node");
+        assert_eq!(restored.path, "control.injected_motion_command");
     }
 
     #[test]

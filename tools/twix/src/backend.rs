@@ -18,6 +18,11 @@ use uuid::Uuid;
 
 pub struct RobotBackend {
     runtime_handle: Handle,
+    #[cfg(feature = "simulator")]
+    router: Option<String>,
+    transport_scope: Option<String>,
+    #[cfg(feature = "simulator")]
+    namespace_discovery: Option<crate::namespace_discovery::NamespaceDiscovery>,
     context: Arc<Context>,
     node: Arc<Node>,
     observer: TopicObserver,
@@ -34,22 +39,81 @@ impl RobotBackend {
         runtime_handle: Handle,
         namespace: String,
     ) -> Result<Self> {
-        Self::new(runtime_handle, namespace, ros_z::config::isolated_config()).await
+        Self::new_configured(
+            runtime_handle,
+            #[cfg(feature = "simulator")]
+            None,
+            namespace,
+            None,
+            ros_z::config::isolated_config(),
+        )
+        .await
     }
 
-    pub(crate) async fn new(
+    #[cfg(feature = "simulator")]
+    pub async fn connect_simulator_target(&self, namespace: String, scope: String) -> Result<Self> {
+        let router = self
+            .router()
+            .ok_or_else(|| color_eyre::eyre::eyre!("missing simulator router"))?;
+        let config = simulator::transport::isolated_client_config(router)
+            .map_err(|error| color_eyre::eyre::eyre!("{error}"))?;
+        Self::new_configured(
+            self.runtime_handle.clone(),
+            Some(router.to_owned()),
+            namespace,
+            Some(scope),
+            config,
+        )
+        .await
+    }
+
+    pub async fn new_configured(
         runtime_handle: Handle,
+        #[cfg(feature = "simulator")] router: Option<String>,
         namespace: String,
+        transport_scope: Option<String>,
         config: zenoh::Config,
     ) -> Result<Self> {
+        #[cfg(feature = "simulator")]
+        let local_simulator_router =
+            router.is_none() && transport_scope.as_deref() == Some(simulator::ZENOH_NAMESPACE);
+        let builder = match &transport_scope {
+            #[cfg(feature = "simulator")]
+            Some(scope) => simulator::transport::scoped_context(config, scope)?,
+            _ => ContextBuilder::default().with_zenoh_config(config),
+        };
         let context = Arc::new(
-            ContextBuilder::default()
-                .with_zenoh_config(config)
+            builder
                 .with_namespace("/_twix")
                 .build()
                 .await
                 .wrap_err("failed to build ROS-Z context")?,
         );
+        #[cfg(feature = "simulator")]
+        if let Some(scope) = &transport_scope {
+            simulator::transport::verify_scope(&context, scope)?;
+        }
+        #[cfg(feature = "simulator")]
+        let router = if local_simulator_router {
+            Some(
+                context
+                    .session()
+                    .info()
+                    .locators()
+                    .await
+                    .first()
+                    .ok_or_else(|| color_eyre::eyre::eyre!("simulator router has no listener"))?
+                    .to_string(),
+            )
+        } else {
+            router
+        };
+        #[cfg(feature = "simulator")]
+        let namespace_discovery = if local_simulator_router {
+            Some(crate::namespace_discovery::NamespaceDiscovery::new(context.session()).await?)
+        } else {
+            None
+        };
         let node_name = twix_node_name();
         let node = Arc::new(
             context
@@ -66,10 +130,18 @@ impl RobotBackend {
             backend: live.clone(),
             cursor: CursorHandle::new(Cursor::Live),
         };
-        observer.set_backend(connection.clone());
 
+        // Live simulation can pause independently of the observer's wall clock.
+        if transport_scope.is_none() {
+            observer.set_backend(connection.clone());
+        }
         Ok(Self {
             runtime_handle,
+            #[cfg(feature = "simulator")]
+            router,
+            transport_scope,
+            #[cfg(feature = "simulator")]
+            namespace_discovery,
             context,
             node,
             observer,
@@ -79,6 +151,15 @@ impl RobotBackend {
             connection: Mutex::new(connection),
             live,
         })
+    }
+
+    pub fn transport_scope(&self) -> Option<&str> {
+        self.transport_scope.as_deref()
+    }
+
+    #[cfg(feature = "simulator")]
+    pub fn router(&self) -> Option<&str> {
+        self.router.as_deref()
     }
 
     pub fn runtime_handle(&self) -> &Handle {
@@ -138,6 +219,10 @@ impl RobotBackend {
     }
 
     pub fn namespaces(&self) -> Vec<String> {
+        #[cfg(feature = "simulator")]
+        if let Some(discovery) = &self.namespace_discovery {
+            return discovery.namespaces();
+        }
         let graph = self.graph().lock();
         graph
             .nodes()

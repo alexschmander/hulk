@@ -21,6 +21,8 @@ pub trait Panel {
     const STORAGE_ID: &'static str;
     const DISPLAY_NAME: &'static str;
     const ICON: &'static str;
+    /// Fill the whole pane, without Twix's header and margins.
+    const FULL_BLEED: bool = false;
 
     fn new(context: PanelCreationContext<'_>) -> Self;
 

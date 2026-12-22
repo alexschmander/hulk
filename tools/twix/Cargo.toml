@@ -32,9 +32,11 @@ projection = { workspace = true }
 repository = { workspace = true }
 ros-z = { workspace = true }
 ros-z-debug = { workspace = true }
+ros-z-protocol = { workspace = true, optional = true }
 ros2 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+simulator = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
@@ -44,3 +46,9 @@ twix_visualization = { workspace = true }
 types = { workspace = true }
 uuid = { workspace = true }
 zenoh = { workspace = true }
+
+[features]
+simulator = ["dep:simulator", "dep:ros-z-protocol", "dep:pkg-config"]
+
+[build-dependencies]
+pkg-config = { version = "0.3", optional = true }

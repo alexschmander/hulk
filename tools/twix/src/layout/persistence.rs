@@ -64,6 +64,20 @@ impl TwixLayout {
         clear: bool,
     ) -> Self {
         let mut layout = Self::new_session(context, backend);
+        #[cfg(feature = "simulator")]
+        if !clear
+            && backend.transport_scope().is_some()
+            && storage
+                .and_then(|s| s.get_string("workspace_session"))
+                .is_none()
+        {
+            layout = Self::from_serialized(
+                include_str!("../../presets/Simulator.json"),
+                backend,
+                context,
+            )
+            .expect("valid bundled simulator preset");
+        }
         if !clear
             && let Some(saved) = storage.and_then(|storage| storage.get_string("workspace_session"))
         {

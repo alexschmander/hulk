@@ -15,6 +15,8 @@ pub const PROVIDED: &[(&str, &str)] = &[
     ("Overview", include_str!("../presets/Overview.json")),
     ("Vision", include_str!("../presets/Vision.json")),
     ("Parameters", include_str!("../presets/Parameters.json")),
+    #[cfg(feature = "simulator")]
+    ("Simulator", include_str!("../presets/Simulator.json")),
 ];
 
 pub fn directory() -> Result<PathBuf> {
@@ -79,6 +81,11 @@ mod tests {
     #[test]
     fn all_bundled_presets_are_registered_and_valid() {
         let files = list(&Path::new(env!("CARGO_MANIFEST_DIR")).join("presets")).unwrap();
+        #[cfg(not(feature = "simulator"))]
+        let files: Vec<_> = files
+            .into_iter()
+            .filter(|file| file.file_stem().unwrap() != "Simulator")
+            .collect();
         assert_eq!(files.len(), PROVIDED.len());
         for &(name, contents) in PROVIDED {
             let file = files

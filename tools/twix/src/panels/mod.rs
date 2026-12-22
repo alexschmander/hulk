@@ -15,3 +15,6 @@ pub use parameter::ParameterPanel;
 pub use plot::PlotPanel;
 pub use text::TextPanel;
 pub use timeline::TimelinePanel;
+
+#[cfg(feature = "simulator")]
+pub mod simulator;
