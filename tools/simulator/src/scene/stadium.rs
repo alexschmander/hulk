@@ -89,6 +89,11 @@ pub fn pitch_half_extent(field: &FieldDimensions) -> Vec2 {
     Vec2::new(field.length, field.width) / 2.0 + field.border_strip_width
 }
 
+/// The ground reaches far beyond the stands, where haze covers its edge.
+pub fn ground_half_extent(field: &FieldDimensions) -> Vec2 {
+    pitch_half_extent(field) + 150.0
+}
+
 /// Light and look of the scene, applied to egui_bevy's camera when it appears.
 pub fn camera_look(images: &mut Assets<Image>) -> impl Bundle {
     (
