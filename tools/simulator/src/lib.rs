@@ -1,13 +1,30 @@
 //! Twix's simulator. All hardware substitutes and node wiring live in this tool.
 
+mod demand;
+mod field;
+mod network;
+mod team;
+pub use field::{BallSize, FieldConfiguration};
+pub use team::{RobotId, TeamId, robot_id, robot_namespace, transport_scope};
+mod behavior_inputs;
 mod bevy_mujoco;
+mod buttons;
+mod observations;
 mod parameters;
+mod profiles;
+mod readiness;
+mod reference;
 mod robot_io;
 mod robotics;
 mod scene;
 mod sensors;
 mod simulated_sdk;
+mod telemetry;
 pub mod transport;
+mod whistle;
+
+pub use profiles::{Estimators, Profile};
+pub use robotics::Configuration;
 
 /// Global transport scope, including the otherwise unnamespaced Booster SDK.
 pub const ZENOH_NAMESPACE: &str = "hulk_simulator";
