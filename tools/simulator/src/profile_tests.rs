@@ -51,6 +51,7 @@ fn validate_profile(profile: crate::Profile, require_acquisition: bool) {
                 )
                 .unwrap(),
                 profile,
+                mcap_enabled: Some(false),
             },
         ))
         .unwrap();
@@ -199,6 +200,7 @@ fn validate_profile(profile: crate::Profile, require_acquisition: bool) {
         validate_localization(&runtime, &io, &physics, require_acquisition);
         drop(worker);
         drop(io);
+        assert!(crate::finish_recordings().is_empty());
         router.shutdown().unwrap();
         return;
     }
@@ -414,6 +416,7 @@ fn validate_profile(profile: crate::Profile, require_acquisition: bool) {
     }
     drop(worker);
     drop(io);
+    assert!(crate::finish_recordings().is_empty());
     router.shutdown().unwrap();
 }
 

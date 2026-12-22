@@ -29,6 +29,7 @@ struct Inner {
     runtime: Handle,
     configuration: Configuration,
     clock: Clock,
+    recording_directory: std::path::PathBuf,
     referee: Option<crate::autoref::AutoRef>,
     network: tokio::sync::Mutex<Network>,
     members: Mutex<BTreeMap<RobotId, Member>>,
@@ -63,6 +64,7 @@ impl Team {
         let field = &configuration.field;
         field.validate().map_err(|error| eyre!(error))?;
         let clock = Clock::logical(Clock::wallclock().now());
+        let recording_directory = crate::telemetry::session(&configuration, &clock)?;
         let mut referee = if configuration.referee == crate::RefereeMode::Automatic {
             Some(crate::autoref::AutoRef::new(&configuration).await?)
         } else {
@@ -80,6 +82,7 @@ impl Team {
             _lease: lease.map(Arc::new),
             runtime,
             clock,
+            recording_directory,
             network: tokio::sync::Mutex::new(network),
             referee,
             members: Mutex::new(BTreeMap::new()),
@@ -184,6 +187,9 @@ impl Team {
     pub fn runtime(&self) -> &Handle {
         &self.0.runtime
     }
+    pub fn recording_directory(&self) -> &std::path::Path {
+        &self.0.recording_directory
+    }
     pub fn configuration(&self) -> &Configuration {
         &self.0.configuration
     }
@@ -254,6 +260,10 @@ impl Team {
             self.0.configuration.clone(),
             RobotSettings {
                 lease: self.0._lease.clone(),
+                recording_directory: crate::telemetry::robot_directory(
+                    &self.0.recording_directory,
+                    &robot_namespace(id),
+                ),
                 player,
                 id,
                 clock: Clock::logical(self.now() - crate::simulation::STARTUP_WARMUP),
@@ -693,7 +703,11 @@ mod runtime_tests {
                 .map(|n| n.parse().unwrap())
                 .unwrap_or(2),
             profile,
+            mcap_enabled: std::env::var("SIMULATOR_TEST_MCAP_ENABLED")
+                .ok()
+                .map(|enabled| enabled.parse::<bool>().unwrap()),
         };
+        let mcap_enabled = configuration.mcap_enabled;
         let team = runtime
             .block_on(Team::new(runtime.handle().clone(), configuration))
             .unwrap();
@@ -789,6 +803,15 @@ mod runtime_tests {
             );
         }
         let members = team.members();
+        let recording_directories: Vec<_> = members
+            .iter()
+            .map(|member| {
+                if let Some(enabled) = mcap_enabled {
+                    assert_eq!(member.io.mcap_enabled(), enabled, "{}", member.id);
+                }
+                member.io.recording_status().unwrap().0.to_owned()
+            })
+            .collect();
         let ids = runtime.block_on(async {
             let mut ids = Vec::new();
             for member in &members {
@@ -980,6 +1003,18 @@ mod runtime_tests {
         drop(members);
         drop(team);
         drop(app);
+        let errors = crate::finish_recordings();
+        assert!(errors.is_empty(), "{errors:?}");
+        for directory in recording_directories {
+            if let Some(enabled) = mcap_enabled {
+                assert_eq!(directory.join("recording.mcap").exists(), enabled);
+                let finished: serde_json::Value = serde_json::from_slice(
+                    &std::fs::read(directory.join("finished.json")).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(finished["mcap_enabled"], enabled);
+            }
+        }
         router.shutdown().unwrap();
         std::net::UdpSocket::bind("0.0.0.0:3838").unwrap();
     }

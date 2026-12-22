@@ -32,6 +32,7 @@ mod whistle;
 
 pub use profiles::{Estimators, Profile};
 pub use robotics::Configuration;
+pub use telemetry::finish_recordings;
 
 /// Global transport scope, including the otherwise unnamespaced Booster SDK.
 pub const ZENOH_NAMESPACE: &str = "hulk_simulator";

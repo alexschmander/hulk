@@ -1,0 +1,4 @@
+{
+  // Skip MCAP subscriptions and writing.
+  mcap_enabled: false,
+}

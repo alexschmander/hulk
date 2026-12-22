@@ -34,6 +34,8 @@ pub struct Configuration {
     pub opponent_count: u8,
     pub field: crate::FieldConfiguration,
     pub profile: Profile,
+    /// Overrides the recording parameter for this session; None uses the parameter layers.
+    pub mcap_enabled: Option<bool>,
 }
 
 #[derive(Resource, Clone)]
@@ -46,6 +48,7 @@ impl std::ops::Deref for Robotics {
 }
 pub(crate) struct RobotSettings {
     pub lease: Option<Arc<crate::Lease>>,
+    pub recording_directory: PathBuf,
     pub player: hsl_network_messages::PlayerNumber,
     pub id: crate::RobotId,
     pub clock: Clock,
@@ -56,12 +59,21 @@ impl Robotics {
         configuration: Configuration,
         settings: RobotSettings,
     ) -> Result<Self> {
+        std::fs::create_dir_all(&settings.recording_directory)?;
+        std::fs::write(
+            settings.recording_directory.join("robot.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "namespace": crate::robot_namespace(settings.id), "transport_scope": crate::transport_scope(settings.id),
+                "player": settings.player, "profile": configuration.profile,
+                "spawn_simulation_time": settings.clock.now().as_nanos(),
+            }))?,
+        )?;
         let owned_runtime = Arc::new(crate::telemetry::RobotRuntime::new()?);
         let runtime = owned_runtime.handle();
         let handle = runtime.clone();
         let owner = owned_runtime.clone();
         let task = tokio_util::task::AbortOnDropHandle::new(runtime.spawn(async move {
-            let mut stack = RobotStack::new(handle, configuration, settings).await?;
+            let mut stack = RobotStack::new(handle, configuration, settings, owner.clone()).await?;
             stack.owned_runtime = Some(owner);
             Ok::<_, color_eyre::Report>(stack)
         }));
@@ -73,6 +85,7 @@ impl Robotics {
 pub struct RobotStack {
     owned_runtime: Option<Arc<crate::telemetry::RobotRuntime>>,
     lease: Option<Arc<crate::Lease>>,
+    telemetry: Option<crate::telemetry::Telemetry>,
     runtime: Handle,
     context: Arc<Context>,
     _node: Arc<Node>,
@@ -106,6 +119,7 @@ impl RobotStack {
         runtime: Handle,
         configuration: Configuration,
         settings: RobotSettings,
+        owner: Arc<crate::telemetry::RobotRuntime>,
     ) -> Result<Self> {
         let overrides = tempfile::tempdir()?;
         // Twix can write this last layer without changing the robot parameter files.
@@ -114,6 +128,12 @@ impl RobotStack {
             r#"{control: {injected_motion_command: null}}"#,
         )?;
         std::fs::create_dir(overrides.path().join("live"))?;
+        if let Some(enabled) = configuration.mcap_enabled {
+            std::fs::write(
+                overrides.path().join("simulator_recording.json5"),
+                serde_json::to_vec(&serde_json::json!({"mcap_enabled": enabled}))?,
+            )?;
+        }
         write_calibration(overrides.path())?;
         std::fs::write(
             overrides.path().join("motion_inference.json5"),
@@ -150,10 +170,18 @@ impl RobotStack {
         let builder = scoped_transport(configuration.router.as_deref(), &scope)?
             .with_clock(settings.clock.clone())
             .with_namespace(&namespace)
-            .with_parameter_layers(layers);
-        let context = builder.build().await?;
+            .with_parameter_layers(layers.clone());
+        let mut context = builder.build().await?;
         // Verify transport isolation before starting nodes that send SDK traffic.
         crate::transport::verify_scope(&context, &scope)?;
+        let telemetry = crate::telemetry::Telemetry::start(
+            settings.recording_directory.clone(),
+            &mut context,
+            &namespace,
+            &layers,
+            owner,
+        )
+        .await?;
         let context = Arc::new(context);
         let node = Arc::new(context.create_node("simulator").build().await?);
         match Self::start_nodes(
@@ -166,9 +194,18 @@ impl RobotStack {
         )
         .await
         {
-            Ok(stack) => Ok(stack),
+            Ok(mut stack) => {
+                stack.telemetry = Some(telemetry);
+                Ok(stack)
+            }
             Err(error) => {
                 tracing::error!(error = %error, "Robot startup failed");
+                {
+                    telemetry
+                        .health
+                        .error(format!("Robot startup failed: {error:#}"));
+                    telemetry.finish().await;
+                }
                 let _ = context.shutdown();
                 Err(error)
             }
@@ -340,6 +377,7 @@ impl RobotStack {
         Ok(Self {
             owned_runtime: None,
             lease: settings.lease,
+            telemetry: None,
             runtime,
             context,
             _node: node,
@@ -366,6 +404,18 @@ impl RobotStack {
             commands,
             failure: Mutex::new(None),
         })
+    }
+
+    pub fn recording_status(&self) -> Option<(&std::path::Path, Option<String>)> {
+        self.telemetry
+            .as_ref()
+            .map(|telemetry| (telemetry.directory.as_path(), telemetry.status()))
+    }
+
+    pub fn mcap_enabled(&self) -> bool {
+        self.telemetry
+            .as_ref()
+            .is_some_and(|telemetry| telemetry.mcap_enabled())
     }
 
     pub fn poll(&self) -> Option<String> {
@@ -557,18 +607,43 @@ impl RobotStack {
 impl Drop for RobotStack {
     fn drop(&mut self) {
         let mut tasks = std::mem::take(self.tasks.get_mut().unwrap());
-        tasks.abort_all();
-        let mut shutdown = || {
-            self.runtime
-                .block_on(async { while tasks.join_next().await.is_some() {} })
-        };
-        if tokio::runtime::Handle::try_current().is_ok() {
-            tokio::task::block_in_place(shutdown);
+        if let Some(telemetry) = self.telemetry.take() {
+            let context = self.context.clone();
+            let node = self._node.clone();
+            let runtime = self.runtime.clone();
+            let owner = self.owned_runtime.take();
+            let lease = self.lease.take();
+            let overrides = self._overrides.take();
+            crate::telemetry::finalize(move || {
+                // Keep schema services and parameter layers alive until the recording drains.
+                let error = runtime.block_on(async {
+                    let error = telemetry.finish().await;
+                    tasks.abort_all();
+                    while tasks.join_next().await.is_some() {}
+                    error
+                });
+                drop(node);
+                let shutdown_error = context.shutdown().err().map(|error| error.to_string());
+                drop(context);
+                drop(overrides);
+                drop(owner);
+                drop(lease);
+                error.or(shutdown_error)
+            });
         } else {
-            shutdown();
-        }
-        if let Err(error) = self.context.shutdown() {
-            log::error!("Simulator shutdown: {error:#}");
+            tasks.abort_all();
+            let mut shutdown = || {
+                self.runtime
+                    .block_on(async { while tasks.join_next().await.is_some() {} })
+            };
+            if tokio::runtime::Handle::try_current().is_ok() {
+                tokio::task::block_in_place(shutdown);
+            } else {
+                shutdown();
+            }
+            if let Err(error) = self.context.shutdown() {
+                log::error!("Simulator shutdown: {error:#}");
+            }
         }
     }
 }

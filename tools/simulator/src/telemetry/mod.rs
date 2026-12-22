@@ -1,7 +1,33 @@
 //! Simulator-owned diagnostics. No robotics node needs to know about capture or recording.
 
-use color_eyre::Result;
+mod recording;
 
+use color_eyre::{Result, eyre::ensure};
+use ros_z::{prelude::*, time::Clock};
+use serde::{Deserialize, Serialize};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, atomic::Ordering},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ros_z::Message)]
+#[serde(deny_unknown_fields)]
+pub struct Parameters {
+    pub mcap_enabled: bool,
+    pub topics: Vec<String>,
+    pub queue_capacity: usize,
+}
+
+#[derive(Clone, Default)]
+pub struct Health(Arc<Mutex<Option<String>>>);
+impl Health {
+    pub fn error(&self, error: impl Into<String>) {
+        self.0.lock().unwrap().get_or_insert_with(|| error.into());
+    }
+    pub fn get(&self) -> Option<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
 pub struct RobotRuntime(Option<tokio::runtime::Runtime>);
 impl RobotRuntime {
     pub fn new() -> Result<Self> {
@@ -25,3 +51,151 @@ impl Drop for RobotRuntime {
         }
     }
 }
+pub struct Telemetry {
+    recording: Option<recording::Recording>,
+    pub health: Health,
+    pub directory: PathBuf,
+}
+impl Telemetry {
+    pub async fn start(
+        directory: PathBuf,
+        context: &mut Context,
+        namespace: &str,
+        layers: &[PathBuf],
+        runtime: Arc<RobotRuntime>,
+    ) -> Result<Self> {
+        let node = Arc::new(context.create_node("simulator_recording").build().await?);
+        let parameters = node.bind_parameter_as::<Parameters>("simulator_recording")?;
+        let parameters = parameters.snapshot().typed().clone();
+        ensure!(
+            (1..=65536).contains(&parameters.queue_capacity),
+            "queue_capacity must be 1 through 65536"
+        );
+        for (index, layer) in layers.iter().enumerate() {
+            if !layer.is_dir() {
+                continue;
+            }
+            let destination = directory.join("parameters").join(index.to_string());
+            std::fs::create_dir_all(&destination)?;
+            for entry in std::fs::read_dir(layer)? {
+                let entry = entry?;
+                if entry.path().extension().is_some_and(|e| e == "json5") {
+                    std::fs::copy(entry.path(), destination.join(entry.file_name()))?;
+                }
+            }
+        }
+        let health = Health::default();
+        let recording = if parameters.mcap_enabled {
+            Some(
+                recording::Recording::start(
+                    context,
+                    node,
+                    namespace,
+                    &directory,
+                    &parameters,
+                    health.clone(),
+                    runtime,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+        Ok(Self {
+            recording,
+            health,
+            directory,
+        })
+    }
+    pub fn mcap_enabled(&self) -> bool {
+        self.recording.is_some()
+    }
+    pub fn status(&self) -> Option<String> {
+        if let Some(error) = self.health.get() {
+            return Some(error);
+        }
+        if self
+            .recording
+            .as_ref()
+            .is_some_and(|recording| recording.is_finished())
+        {
+            return Some("MCAP recording stopped unexpectedly".into());
+        }
+        let samples = self
+            .recording
+            .as_ref()
+            .map_or(0, |recording| recording.dropped.load(Ordering::Relaxed));
+        (samples > 0).then(|| format!("Dropped {samples} recording samples"))
+    }
+    pub async fn finish(self) -> Option<String> {
+        let mcap_enabled = self.mcap_enabled();
+        let dropped_samples = self
+            .recording
+            .as_ref()
+            .map(|recording| recording.dropped.clone());
+        if let Some(recording) = self.recording
+            && let Err(error) = recording.finish().await
+        {
+            self.health.error(format!("MCAP finalization: {error:#}"));
+        }
+        let summary = serde_json::json!({
+            "error": self.health.get(),
+            "mcap_enabled": mcap_enabled,
+            "dropped_samples": dropped_samples.map_or(0, |dropped| dropped.load(Ordering::Relaxed)),
+        });
+        if let Err(error) = std::fs::write(
+            self.directory.join("finished.json"),
+            serde_json::to_vec_pretty(&summary).unwrap(),
+        ) {
+            self.health
+                .error(format!("Saving final recording status: {error}"));
+        }
+        self.health.get()
+    }
+}
+
+pub fn session(configuration: &crate::Configuration, clock: &Clock) -> Result<PathBuf> {
+    let root = std::env::var_os("SIMULATOR_RECORDING_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("logs/simulator"));
+    std::fs::create_dir_all(&root)?;
+    let directory = tempfile::Builder::new()
+        .prefix(&format!("{}-", clock.now().as_nanos()))
+        .tempdir_in(root)?
+        .keep();
+    std::fs::write(
+        directory.join("session.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "profile": configuration.profile, "location": configuration.location,
+            "initial_robot_count": configuration.robot_count, "initial_opponent_count": configuration.opponent_count,
+            "model_directory": configuration.model_directory, "simulation_start": clock.now().as_nanos(),
+            "field": configuration.field, "referee": configuration.referee, "competition": configuration.competition,
+            "mcap_enabled_override": configuration.mcap_enabled,
+            "clock": "MCAP log_time is simulation time; publish_time preserves each publisher's clock",
+        }))?,
+    )?;
+    Ok(directory)
+}
+
+pub fn robot_directory(session: &Path, namespace: &str) -> PathBuf {
+    session.join(namespace.trim_matches('/'))
+}
+
+static FINALIZERS: Mutex<Vec<std::thread::JoinHandle<Option<String>>>> = Mutex::new(Vec::new());
+pub(crate) fn finalize(work: impl FnOnce() -> Option<String> + Send + 'static) {
+    FINALIZERS.lock().unwrap().push(std::thread::spawn(work));
+}
+/// Wait for outstanding recording writers. Call off the UI thread after dropping the simulator.
+pub fn finish_recordings() -> Vec<String> {
+    let handles = std::mem::take(&mut *FINALIZERS.lock().unwrap());
+    handles
+        .into_iter()
+        .filter_map(|handle| match handle.join() {
+            Ok(error) => error,
+            Err(_) => Some("Recording finalizer panicked".into()),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;
