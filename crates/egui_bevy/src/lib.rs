@@ -32,11 +32,16 @@ use log::debug;
 
 pub struct BevyWidget {
     pub bevy_app: App,
+    /// Whether the GPU can afford to render twice the resolution, see [`resolution_scale`].
+    fast_gpu: bool,
+    /// Render fewer pixels than the screen has, for weak GPUs. Can change at any time.
+    pub reduced_resolution: bool,
 }
 
 impl BevyWidget {
     pub fn new(wgpu_state: eframe::egui_wgpu::RenderState) -> Self {
         let mut bevy_app = App::new();
+        let fast_gpu = wgpu_state.adapter.get_info().device_type == wgpu::DeviceType::DiscreteGpu;
 
         bevy_app.add_plugins(
             DefaultPlugins
@@ -45,7 +50,11 @@ impl BevyWidget {
                 .disable::<RenderPlugin>(),
         );
 
-        Self { bevy_app }
+        Self {
+            bevy_app,
+            fast_gpu,
+            reduced_resolution: false,
+        }
     }
 }
 
@@ -55,7 +64,15 @@ impl Widget for &mut BevyWidget {
         process_egui_input(self.bevy_app.world_mut(), ui, &response);
 
         let mut render_target = self.bevy_app.world_mut().resource_mut::<BevyRenderTarget>();
-        render_target.set_output_size(response.rect.size() * ui.pixels_per_point());
+        let pixels = (response.rect.size() * ui.pixels_per_point()).round();
+        let scale = if self.reduced_resolution {
+            reduced_scale(ui.pixels_per_point())
+        } else if self.fast_gpu {
+            resolution_scale(pixels, ui.pixels_per_point(), render_target.largest_side())
+        } else {
+            1.0
+        };
+        render_target.set_output_size((pixels * scale).round());
         let image = egui::Image::new(render_target.image_source())
             .maintain_aspect_ratio(false)
             .fit_to_exact_size(response.rect.size())
@@ -65,6 +82,21 @@ impl Widget for &mut BevyWidget {
 
         ui.put(response.rect, image)
     }
+}
+
+/// Rendered pixels per screen pixel along each axis. Twice the resolution smooths the edges, thin
+/// details and highlights that multisampling misses; dense screens do without.
+fn resolution_scale(pixels: egui::Vec2, pixels_per_point: f32, largest_side: f32) -> f32 {
+    if pixels_per_point < 1.5 && pixels.max_elem() * 2.0 <= largest_side {
+        2.0
+    } else {
+        1.0
+    }
+}
+
+/// Dense screens can do without more of their pixels.
+fn reduced_scale(pixels_per_point: f32) -> f32 {
+    (1.2 / pixels_per_point).min(0.75)
 }
 
 #[derive(Resource)]
@@ -79,18 +111,37 @@ impl BevyRenderTarget {
     const TEXTURE_HANDLE: ManualTextureViewHandle = ManualTextureViewHandle(0);
 
     fn set_output_size(&mut self, size: egui::Vec2) {
-        if self.texture.size().width < size.x as u32 || self.texture.size().height < size.y as u32 {
-            let mut new_size = Vec2::new(
-                self.texture.size().width as f32,
-                self.texture.size().height as f32,
-            );
-            while new_size.x < size.x || new_size.y < size.y {
-                new_size *= 2.0;
-            }
+        let allocated = self.allocated_size();
+        // Some headroom keeps resizing a panel from allocating in every frame.
+        let needed = (size.max(egui::Vec2::splat(1.0)) / 256.0).ceil() * 256.0;
+        // Bevy's own buffers are as large as the texture, so do not keep one far too large.
+        let wasteful = allocated.x * allocated.y > 1.7 * needed.x * needed.y;
+        if allocated.x < size.x || allocated.y < size.y || wasteful {
+            let new_size = if wasteful {
+                needed
+            } else {
+                needed.max(allocated)
+            };
+            let new_size = Vec2::new(new_size.x, new_size.y);
             debug!("New render texture size: {new_size}");
-            (self.texture, self.texture_id) = Self::create_texture(new_size, &self.wgpu_state);
+            self.texture = Self::create_texture(new_size, &self.wgpu_state);
+            self.wgpu_state
+                .renderer
+                .write()
+                .update_egui_texture_from_wgpu_texture(
+                    &self.wgpu_state.device,
+                    &self
+                        .texture
+                        .create_view(&wgpu::TextureViewDescriptor::default()),
+                    wgpu::FilterMode::Linear,
+                    self.texture_id,
+                );
         }
         self.output_size = size;
+    }
+
+    fn largest_side(&self) -> f32 {
+        self.wgpu_state.device.limits().max_texture_dimension_2d as f32
     }
 
     fn uv(&self) -> egui::Rect {
@@ -114,10 +165,7 @@ impl BevyRenderTarget {
         )
     }
 
-    fn create_texture(
-        size: Vec2,
-        wgpu_state: &eframe::egui_wgpu::RenderState,
-    ) -> (wgpu::Texture, egui::TextureId) {
+    fn create_texture(size: Vec2, wgpu_state: &eframe::egui_wgpu::RenderState) -> wgpu::Texture {
         let size = wgpu::Extent3d {
             width: size.x as u32,
             height: size.y as u32,
@@ -137,15 +185,7 @@ impl BevyRenderTarget {
             view_formats: &[],
         };
 
-        let bevy_render_target = wgpu_state.device.create_texture(&texture_desc);
-        let texture_view = bevy_render_target.create_view(&wgpu::TextureViewDescriptor::default());
-
-        let texture_id = wgpu_state.renderer.write().register_native_texture(
-            &wgpu_state.device,
-            &texture_view,
-            wgpu::FilterMode::Linear,
-        );
-        (bevy_render_target, texture_id)
+        wgpu_state.device.create_texture(&texture_desc)
     }
 }
 
@@ -160,8 +200,13 @@ impl Plugin for EguiRenderPlugin {
         let device = self.wgpu_state.device.clone();
         let adapter = self.wgpu_state.adapter.clone();
 
-        let (bevy_render_target, texture_id) =
+        let bevy_render_target =
             BevyRenderTarget::create_texture(Vec2::new(512.0, 512.0), &self.wgpu_state);
+        let texture_id = self.wgpu_state.renderer.write().register_native_texture(
+            &self.wgpu_state.device,
+            &bevy_render_target.create_view(&wgpu::TextureViewDescriptor::default()),
+            wgpu::FilterMode::Linear,
+        );
         let plugin = RenderPlugin {
             render_creation: RenderCreation::manual(
                 RenderDevice::new(device),
@@ -251,7 +296,7 @@ fn update_camera_render_target(
         BevyRenderTarget::TEXTURE_HANDLE,
         ManualTextureView::with_default_format(
             texture.create_view(&wgpu::TextureViewDescriptor::default()),
-            UVec2::new(target.texture.size().width, target.texture.size().width),
+            UVec2::new(target.texture.size().width, target.texture.size().height),
         ),
     );
     camera.viewport = Some(Viewport {
