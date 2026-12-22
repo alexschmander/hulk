@@ -6,6 +6,7 @@ mod controller;
 mod demand;
 mod field;
 mod headless;
+pub use headless::run_headless;
 mod network;
 mod team;
 pub use field::{BallSize, FieldConfiguration};

@@ -1,9 +1,21 @@
 //! Use the same robot bindings, physics worker and clock as the interactive scene.
+use std::{
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant},
+};
+
 use bevy::prelude::*;
+use color_eyre::{
+    Result,
+    eyre::{ensure, eyre},
+};
 
 use crate::{
-    bevy_mujoco::{MujocoWorldPlugin, SharedPhysics},
+    Configuration,
+    bevy_mujoco::{MujocoWorldPlugin, SharedPhysics, SimulationMode},
     scene::{ball, field, goal, robot},
+    simulation::PhysicsWorker,
     team::Team,
 };
 
@@ -42,4 +54,38 @@ pub(crate) fn scene(team: &Team, with_ball: bool) -> (App, SharedPhysics) {
     bind_scene(&mut app, team);
     let physics = app.world().resource::<SharedPhysics>().clone();
     (app, physics)
+}
+
+/// Run for a fixed amount of simulation time and return the session directory.
+pub fn run_headless(configuration: Configuration, duration: Duration) -> Result<PathBuf> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = (|| {
+        let team = runtime.block_on(Team::new(runtime.handle().clone(), configuration))?;
+        let (_app, physics) = scene(&team, true);
+        let end = team.now() + duration;
+        physics.lock().mode = SimulationMode::Running;
+        let mut worker = PhysicsWorker::start_team(physics, team.clone());
+        let mut previous = team.now();
+        let mut last_tick = Instant::now();
+        while previous < end {
+            if let Some(error) = worker.poll() {
+                return Err(eyre!(error));
+            }
+            let now = team.now();
+            if now > previous {
+                previous = now;
+                last_tick = Instant::now();
+            }
+            ensure!(
+                last_tick.elapsed() < Duration::from_secs(30),
+                "Simulation clock stalled"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok(team.recording_directory().to_owned())
+    })();
+    let errors = crate::finish_recordings();
+    let directory = result?;
+    ensure!(errors.is_empty(), "Recording failed: {}", errors.join(", "));
+    Ok(directory)
 }
