@@ -76,7 +76,7 @@ impl Panel for SimulatorPanel {
             launch_hint(ui, "The simulator needs its own transport scope.");
             return;
         }
-        self.advance(ui, &context);
+        self.advance(&context);
         let busy = match &mut self.state {
             State::Running(simulator) => {
                 if let Some(id) = simulator::robot_id(&context.backend.namespace()) {
@@ -114,7 +114,7 @@ impl Panel for SimulatorPanel {
 }
 impl SimulatorPanel {
     /// Pick up a finished startup or recording finalization.
-    fn advance(&mut self, ui: &Ui, context: &PanelUiContext<'_>) {
+    fn advance(&mut self, context: &PanelUiContext<'_>) {
         let reduced_graphics = self.setup.settings.reduced_graphics;
         let runtime = context.backend.runtime_handle();
         match std::mem::take(&mut self.state) {
@@ -127,18 +127,7 @@ impl SimulatorPanel {
                 let result = runtime
                     .block_on(task)
                     .unwrap_or_else(|error| Err(format!("Simulator startup failed: {error}")))
-                    .and_then(|prepared| {
-                        let id = eframe::egui::Id::unique(RENDER_STATE_ID);
-                        let renderer = ui
-                            .ctx()
-                            .data(|data| data.get_temp::<RenderState>(id))
-                            .ok_or("The simulator requires Twix's wgpu renderer.")?;
-                        Ok(Box::new(Simulator::new(
-                            prepared,
-                            renderer,
-                            reduced_graphics,
-                        )))
-                    });
+                    .map(|prepared| Box::new(Simulator::new(prepared, reduced_graphics)));
                 match result {
                     Ok(mut simulator) => {
                         let first = simulator::robot_namespace(simulator::RobotId::FIRST);
@@ -165,6 +154,12 @@ impl SimulatorPanel {
                 return;
             }
         };
+        let id = eframe::egui::Id::unique(RENDER_STATE_ID);
+        let Some(renderer) = ui.ctx().data(|data| data.get_temp::<RenderState>(id)) else {
+            self.error = Some("The simulator requires Twix's wgpu renderer.".into());
+            return;
+        };
+        let environment = self.setup.settings.environment();
         let cancelled = self.cancelled.clone();
         let runtime = context.backend.runtime_handle().clone();
         let repaint = ui.ctx().clone();
@@ -175,6 +170,10 @@ impl SimulatorPanel {
                         runtime.clone(),
                         configuration,
                         cancelled,
+                        renderer,
+                        environment
+                            .as_ref()
+                            .map(|(path, renderer)| (path.as_path(), *renderer)),
                     ))
                     .map_err(|error| format!("{error:#}"));
                 repaint.request_repaint();

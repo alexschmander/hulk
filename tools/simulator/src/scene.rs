@@ -1,9 +1,11 @@
 pub mod ball;
 pub mod command_vectors;
 mod crowd;
+pub mod environment;
 pub mod field;
 pub mod goal;
 mod led;
+pub mod lighting;
 mod mesh;
 mod net;
 pub mod object;

@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 homepage.workspace = true
 
+[features]
+# Some plugins enable Bevy's window backend via feature unification.
+embedded_winit = ["bevy/bevy_winit", "bevy/x11"]
+
 [dependencies]
 bevy = { workspace = true, features = ["3d_bevy_render", "pan_orbit_camera"] }
 eframe = { workspace = true }

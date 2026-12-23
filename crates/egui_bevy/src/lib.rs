@@ -43,9 +43,12 @@ impl BevyWidget {
         let mut bevy_app = App::new();
         let fast_gpu = wgpu_state.adapter.get_info().device_type == wgpu::DeviceType::DiscreteGpu;
 
+        let plugins = DefaultPlugins.build();
+        // eframe owns the event loop, including when a plugin pulls in winit.
+        #[cfg(feature = "embedded_winit")]
+        let plugins = plugins.disable::<bevy::winit::WinitPlugin>();
         bevy_app.add_plugins(
-            DefaultPlugins
-                .build()
+            plugins
                 .add_before::<RenderPlugin>(EguiRenderPlugin::new(wgpu_state))
                 .disable::<RenderPlugin>(),
         );
@@ -54,6 +57,15 @@ impl BevyWidget {
             bevy_app,
             fast_gpu,
             reduced_resolution: false,
+        }
+    }
+
+    /// Keep Bevy's display-encoded sRGB values when compositing with egui images.
+    pub fn set_preserve_srgb(&mut self, enabled: bool) {
+        let mut target = self.bevy_app.world_mut().resource_mut::<BevyRenderTarget>();
+        if target.preserve_srgb != enabled {
+            target.preserve_srgb = enabled;
+            target.update_view();
         }
     }
 }
@@ -103,6 +115,7 @@ fn reduced_scale(pixels_per_point: f32) -> f32 {
 struct BevyRenderTarget {
     texture: wgpu::Texture,
     texture_id: egui::TextureId,
+    preserve_srgb: bool,
     output_size: egui::Vec2,
     wgpu_state: eframe::egui_wgpu::RenderState,
 }
@@ -125,23 +138,33 @@ impl BevyRenderTarget {
             let new_size = Vec2::new(new_size.x, new_size.y);
             debug!("New render texture size: {new_size}");
             self.texture = Self::create_texture(new_size, &self.wgpu_state);
-            self.wgpu_state
-                .renderer
-                .write()
-                .update_egui_texture_from_wgpu_texture(
-                    &self.wgpu_state.device,
-                    &self
-                        .texture
-                        .create_view(&wgpu::TextureViewDescriptor::default()),
-                    wgpu::FilterMode::Linear,
-                    self.texture_id,
-                );
+            self.update_view();
         }
         self.output_size = size;
     }
 
     fn largest_side(&self) -> f32 {
         self.wgpu_state.device.limits().max_texture_dimension_2d as f32
+    }
+
+    fn update_view(&self) {
+        // egui samples gamma-encoded colors. A non-sRGB view avoids hardware
+        // decoding the sRGB render target back into linear RGB on sampling.
+        let view = self.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: self
+                .preserve_srgb
+                .then_some(wgpu::TextureFormat::Rgba8Unorm),
+            ..Default::default()
+        });
+        self.wgpu_state
+            .renderer
+            .write()
+            .update_egui_texture_from_wgpu_texture(
+                &self.wgpu_state.device,
+                &view,
+                wgpu::FilterMode::Linear,
+                self.texture_id,
+            );
     }
 
     fn uv(&self) -> egui::Rect {
@@ -182,7 +205,7 @@ impl BevyRenderTarget {
             usage: wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
+            view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
         };
 
         wgpu_state.device.create_texture(&texture_desc)
@@ -203,8 +226,8 @@ impl Plugin for EguiRenderPlugin {
         let bevy_render_target =
             BevyRenderTarget::create_texture(Vec2::new(512.0, 512.0), &self.wgpu_state);
         let texture_id = self.wgpu_state.renderer.write().register_native_texture(
-            &self.wgpu_state.device,
-            &bevy_render_target.create_view(&wgpu::TextureViewDescriptor::default()),
+            &device,
+            &bevy_render_target.create_view(&default()),
             wgpu::FilterMode::Linear,
         );
         let plugin = RenderPlugin {
@@ -223,6 +246,7 @@ impl Plugin for EguiRenderPlugin {
             .insert_resource(BevyRenderTarget {
                 texture: bevy_render_target,
                 texture_id,
+                preserve_srgb: false,
                 output_size: egui::Vec2::new(512.0, 512.0),
                 wgpu_state: self.wgpu_state.clone(),
             })

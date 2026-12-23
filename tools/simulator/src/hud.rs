@@ -9,6 +9,7 @@ use eframe::egui::{
 };
 use egui_material_icons::icons;
 
+use crate::scene::field::Venue;
 use crate::{
     Simulator, TeamId,
     autoref::{self, AutoRef, desk},
@@ -46,7 +47,21 @@ impl Simulator {
 
         self.viewport
             .input(ui, bounds, self.widget.bevy_app.world_mut(), self.selected);
+        // Fill the background slot using the very same pose that Bevy just drew.
+        let background = self
+            .environment
+            .as_ref()
+            .filter(|env| env.venue != Venue::Stadium)
+            .map(|_| ui.painter().add(egui::Shape::Noop));
         self.widget.ui(ui);
+        if let (Some(environment), Some(slot)) = (&mut self.environment, background)
+            && let Err(error) =
+                environment.paint(self.widget.bevy_app.world_mut(), ui, bounds, slot)
+        {
+            self.select_venue(Venue::Stadium);
+            self.environment = None;
+            self.report(format!("Using the stadium. {error:#}"));
+        }
         self.viewport
             .paint(ui, bounds, self.widget.bevy_app.world_mut(), self.selected);
         if let Some(id) = self.viewport.take_selection() {
@@ -506,6 +521,23 @@ impl Simulator {
         }
     }
 
+    pub(super) fn select_venue(&mut self, venue: Venue) {
+        if let Some(environment) = &mut self.environment {
+            environment.set_venue(venue);
+            let captured = venue != Venue::Stadium;
+            self.widget.set_preserve_srgb(captured);
+            let clear = if captured {
+                bevy::prelude::ClearColor(bevy::prelude::Color::NONE)
+            } else {
+                bevy::prelude::ClearColor::default()
+            };
+            self.widget
+                .bevy_app
+                .insert_resource(clear)
+                .insert_resource(venue);
+        }
+    }
+
     fn views(&mut self, ui: &mut Ui, compact: bool) {
         let text = theme::icon_label(icons::ICON_VIDEOCAM.codepoint, "View", compact);
         let button = egui::Button::new(text).min_size(vec2(36.0, 36.0));
@@ -529,6 +561,27 @@ impl Simulator {
                 ui.close();
             }
             ui.separator();
+            if let Some(environment) = &self.environment {
+                let active = environment.venue;
+                let mut selected = active;
+                ui.label(theme::heading("Venue"));
+                for (venue, title, detail) in [
+                    (Venue::Stadium, "Stadium", "Simulated"),
+                    (Venue::Capture, "Capture", "Original pitch"),
+                    (Venue::CaptureWithTurf, "Capture", "Simulated pitch"),
+                ] {
+                    if venue == Venue::CaptureWithTurf && !environment.supports_turf() {
+                        continue;
+                    }
+                    if theme::choice(ui, active == venue, title, detail).clicked() {
+                        selected = venue;
+                    }
+                }
+                if selected != active {
+                    self.select_venue(selected);
+                }
+                ui.separator();
+            }
             let mut reduced = self.widget.reduced_resolution;
             if theme::toggle(ui, &mut reduced, "Reduced graphics")
                 .on_hover_text(

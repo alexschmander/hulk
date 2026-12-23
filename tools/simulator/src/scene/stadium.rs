@@ -185,6 +185,7 @@ fn spawn_sky(
     mut materials: ResMut<Assets<SkyMaterial>>,
 ) {
     commands.spawn((
+        super::field::StadiumPart,
         Mesh3d(meshes.add(Sphere::new(800.0).mesh().uv(24, 12))),
         MeshMaterial3d(materials.add(SkyMaterial {
             sun: SUN.normalize().extend(0.0),
@@ -240,6 +241,7 @@ fn spawn(
         builder.ranks(&mut extras, &posts, half.x, &fans, &mut random);
         let middle = posts[posts.len() / 2];
         let mut block = commands.spawn((
+            super::field::StadiumPart,
             Transform::default(),
             MeshMaterial3d(material.clone()),
             NO_SHADOWS,

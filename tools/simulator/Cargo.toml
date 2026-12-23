@@ -14,6 +14,7 @@ bevy = { workspace = true, features = [
   "png",
   "mesh_picking",
 ] }
+bevy_gaussian_splatting = { version = "9.0.1", default-features = false, features = ["headless"] }
 booster = { workspace = true }
 button_event_bridge = { workspace = true }
 button_event_handler = { workspace = true }
@@ -26,7 +27,7 @@ crossbeam-channel = "0.5"
 controller_handler = { workspace = true }
 coordinate_systems = { workspace = true }
 eframe = { workspace = true }
-egui_bevy = { workspace = true }
+egui_bevy = { workspace = true, features = ["embedded_winit"] }
 egui_material_icons = { workspace = true }
 enum-map = "2.7"
 fall_detection = { workspace = true }
@@ -76,6 +77,7 @@ safe_pose_checker = { workspace = true }
 search_suggestor = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+sha2.workspace = true
 serde_yaml = "0.9"
 socket2 = { workspace = true }
 support_foot_estimator = { workspace = true }
@@ -87,10 +89,12 @@ tracing = { workspace = true }
 types = { workspace = true }
 visual_kick_ball_selector = { workspace = true }
 whistle_filter = { workspace = true }
+wgpu-3dgs-viewer = { version = "0.8.0", features = ["viewer-selection"] }
 world_to_field_provider = { workspace = true }
 zenoh = { workspace = true }
 
 [dev-dependencies]
+image = { workspace = true, features = ["png"] }
 field_mark_association = { workspace = true }
 bincode = { workspace = true }
 

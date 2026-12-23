@@ -40,11 +40,15 @@ mod telemetry;
 mod theme;
 pub mod transport;
 mod viewport;
+#[cfg(test)]
+mod viewport_benchmark;
 mod whistle;
 
 use bevy_mujoco::{SharedPhysics, SimulationMode};
 pub use profiles::{Estimators, Profile};
 pub use robotics::Configuration;
+use scene::environment::Environment;
+pub use scene::environment::EnvironmentRenderer;
 pub use telemetry::finish_recordings;
 
 /// Global transport scope, including the otherwise unnamespaced Booster SDK.
@@ -59,6 +63,8 @@ impl Drop for Lease {
 }
 
 pub struct PreparedSimulator {
+    renderer: RenderState,
+    environment: Option<Environment>,
     assets: scene::visual::PreparedAssets,
     team: team::Team,
 }
@@ -67,6 +73,8 @@ impl PreparedSimulator {
         runtime: Handle,
         configuration: Configuration,
         cancelled: std::sync::Arc<AtomicBool>,
+        renderer: RenderState,
+        environment: Option<(&std::path::Path, EnvironmentRenderer)>,
     ) -> Result<Self> {
         ensure!(
             !RUNNING.swap(true, Ordering::AcqRel),
@@ -79,10 +87,26 @@ impl PreparedSimulator {
                 MjSpec::from_xml(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/k1_robot.xml"))?;
             spec.compile()?;
         }
+        let environment = environment
+            .map(|(path, backend)| {
+                Environment::load(
+                    path,
+                    backend,
+                    &configuration.field,
+                    renderer.clone(),
+                    &cancelled,
+                )
+            })
+            .transpose()?;
         let assets = scene::visual::PreparedAssets::load()?;
         let team =
             team::Team::new_cancellable(runtime, configuration, cancelled, Some(lease)).await?;
-        Ok(Self { team, assets })
+        Ok(Self {
+            team,
+            renderer,
+            assets,
+            environment,
+        })
     }
 }
 
@@ -90,6 +114,7 @@ pub struct Simulator {
     // Stop and join physics before the Bevy world drops its node resources.
     physics: simulation::PhysicsWorker,
     widget: BevyWidget,
+    environment: Option<Environment>,
     buttons: buttons::BodyButtons,
     viewport: viewport::Viewport,
     error: Option<String>,
@@ -140,14 +165,13 @@ impl Drop for Simulator {
 
 impl Simulator {
     /// `reduced_graphics` overrides the default for this GPU.
-    pub fn new(
-        prepared: PreparedSimulator,
-        renderer: RenderState,
-        reduced_graphics: Option<bool>,
-    ) -> Self {
+    pub fn new(prepared: PreparedSimulator, reduced_graphics: Option<bool>) -> Self {
         let started = prepared.team.now();
+        let renderer = prepared.renderer;
+        let mut environment = prepared.environment;
         let weak_gpu = renderer.adapter.get_info().device_type != DeviceType::DiscreteGpu;
         let mut widget = BevyWidget::new(renderer);
+        widget.set_preserve_srgb(environment.is_some());
         let app = &mut widget.bevy_app;
         let first = prepared.team.members()[0].io.clone();
         app.insert_resource(first)
@@ -159,6 +183,14 @@ impl Simulator {
                 simulation::MotionSimulationPlugin,
             ))
             .add_systems(PreUpdate, viewport::setup_scene);
+        if let Some(environment) = &mut environment {
+            environment.install(app);
+            if let Some(lighting) = environment.lighting.take() {
+                scene::lighting::install(app, lighting);
+            }
+            app.insert_resource(ClearColor(Color::NONE))
+                .insert_resource(scene::field::Venue::Capture);
+        }
         prepared.assets.install(app.world_mut());
         app.finish();
         app.cleanup();
@@ -170,6 +202,7 @@ impl Simulator {
         let mut simulator = Self {
             physics,
             widget,
+            environment,
             buttons: buttons::BodyButtons::default(),
             viewport: viewport::Viewport::default(),
             error: None,
@@ -243,6 +276,17 @@ pub fn configure_renderer(options: &mut eframe::NativeOptions) {
             descriptor
                 .required_limits
                 .max_storage_buffers_per_shader_stage = 9;
+            let limits = adapter.limits();
+            // The Gaussian plugin uses 1024-thread GPU radix sort workgroups.
+            descriptor
+                .required_limits
+                .max_compute_invocations_per_workgroup =
+                limits.max_compute_invocations_per_workgroup;
+            descriptor.required_limits.max_compute_workgroup_size_x =
+                limits.max_compute_workgroup_size_x;
+            descriptor.required_limits.max_buffer_size = limits.max_buffer_size;
+            descriptor.required_limits.max_storage_buffer_binding_size =
+                limits.max_storage_buffer_binding_size;
             descriptor
         });
     }

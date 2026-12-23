@@ -22,7 +22,7 @@ struct Turf {
     // Mown stripes per half: up to the penalty area, up to the goal area, inside the goal area.
     // Then the camera height above which no blades grow.
     stripes: vec4<f32>,
-    // Half extents and corner radius of the front of the ranks.
+    // Half extents and corner radius of the ranks, then whether to clip to the pitch.
     bowl: vec4<f32>,
     // Feet and balls pressing the grass down: position and strength.
     pressed: array<vec4<f32>, 24>,
@@ -215,6 +215,10 @@ fn vertex(compressed: Vertex) -> VertexOutput {
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr = pbr_input_from_standard_material(in, true);
     let p = in.world_position.xz;
+    // Leave the captured room visible beyond the field and its border strip.
+    if turf.bowl.w > 0.5 && any(abs(p) > turf.field.xy + vec2(turf.field.w)) {
+        discard;
+    }
     let blade = in.uv.y >= 0.0;
     // Blades are too narrow for derivatives.
     let distance = distance(in.world_position.xyz, view.world_position);

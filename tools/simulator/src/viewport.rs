@@ -218,6 +218,13 @@ impl Viewport {
             (context.clone(), activity)
         });
     }
+    #[cfg(test)]
+    pub(crate) fn set_pose(&mut self, pose: Transform) {
+        self.view = None;
+        let orbit = Orbit::looking_from(&pose);
+        self.orbit = Some((orbit, orbit));
+    }
+
     pub fn show(&mut self, view: View) {
         self.view = Some(view);
     }

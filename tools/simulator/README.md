@@ -39,6 +39,11 @@ uses the user cache and direct Cargo builds default to `target/mujoco`. Set
 development shell's ONNX Runtime or let the build download one. Override robot
 parameters and model paths under **Recording** on the setup screen.
 
+For Gaussian captures of the lab, Leipzig and Italian Open, enable
+[Captured surroundings](ENVIRONMENTS.md) in **Field**. With wgpu selected,
+**View** switches between the stadium, the original capture and the
+simulated pitch inside the captured venue.
+
 ## Controls
 
 | Control | Effect |

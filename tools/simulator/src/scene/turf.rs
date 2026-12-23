@@ -166,6 +166,7 @@ fn spawn(
     let plane = meshes.add(ground);
     let ground = materials.add(material.clone());
     commands.spawn((
+        super::field::Ground,
         Mesh3d(plane),
         MeshMaterial3d(ground.clone()),
         NotShadowCaster,
@@ -339,10 +340,18 @@ fn grow(
     mut blades: Query<(&Blades, &mut Transform, &mut Visibility), Without<Camera3d>>,
     contacts: Query<&Transform, (Or<(With<Ball>, With<RobotFoot>)>, Without<Blades>)>,
     mut lawn: ResMut<Lawn>,
-    reduced: Res<ReducedGraphics>,
+    (reduced, venue): (Res<ReducedGraphics>, Res<super::field::Venue>),
     mut materials: ResMut<Assets<TurfMaterial>>,
     time: Res<Time>,
 ) {
+    if venue.is_changed() {
+        for handle in [&lawn.ground, &lawn.blades] {
+            if let Some(mut material) = materials.get_mut(handle) {
+                material.extension.turf.bowl.w =
+                    f32::from(*venue == super::field::Venue::CaptureWithTurf);
+            }
+        }
+    }
     let eye = camera.translation;
     // The ground is darker below blades. Without any, they end just above it.
     let highest = if reduced.0 { 0.001 } else { HIGHEST };
@@ -352,7 +361,7 @@ fn grow(
     if changed && let Some(mut material) = materials.get_mut(&lawn.ground) {
         material.extension.turf.stripes.w = highest;
     }
-    let visible = eye.y < highest;
+    let visible = eye.y < highest && *venue != super::field::Venue::Capture;
     for (Blades { scale }, mut transform, mut visibility) in &mut blades {
         visibility.set_if_neq(if visible {
             Visibility::Visible

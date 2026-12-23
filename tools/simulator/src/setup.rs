@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use types::field_dimensions::FieldDimensions;
 
 use crate::{
-    BallSize, Competition, Configuration, Division, FieldConfiguration, Profile, RefereeMode,
-    TeamId, autoref, profiles, scene::turf::stripe_edges, team, theme,
+    BallSize, Competition, Configuration, Division, EnvironmentRenderer, FieldConfiguration,
+    Profile, RefereeMode, TeamId, autoref, profiles, scene::turf::stripe_edges, team, theme,
 };
 
 const MAX_PLAYERS: u8 = 5;
@@ -25,6 +25,9 @@ pub struct Settings {
     robot_count: u8,
     opponent_count: u8,
     location: String,
+    captured_environment: bool,
+    environment_renderer: EnvironmentRenderer,
+    environment_directory: PathBuf,
     profile: Profile,
     referee: RefereeMode,
     competition: Competition,
@@ -42,6 +45,10 @@ impl Default for Settings {
             robot_count: 1,
             opponent_count: 0,
             location: "incheon_small".into(),
+            captured_environment: false,
+            environment_renderer: EnvironmentRenderer::default(),
+            environment_directory: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/environments"),
             profile: Profile::default(),
             referee: RefereeMode::default(),
             competition: Competition::default(),
@@ -52,6 +59,16 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    fn environment_path(&self) -> PathBuf {
+        self.environment_directory
+            .join(format!("{}.json", self.location))
+    }
+
+    pub fn environment(&self) -> Option<(PathBuf, EnvironmentRenderer)> {
+        self.captured_environment
+            .then(|| (self.environment_path(), self.environment_renderer))
+    }
+
     pub fn configuration(&self, router: Option<String>) -> Result<Configuration> {
         let field =
             FieldConfiguration::load(&self.parameter_root, &self.location)?.with_ball(self.ball);
@@ -239,21 +256,54 @@ impl Setup {
                 // Offer locations that were added or changed meanwhile.
                 *locations = Locations::load(&settings.parameter_root);
             }
-            menu(&field, 240.0, true, |ui| match &locations.fields {
-                Ok(fields) => {
-                    for (location, field) in fields {
-                        let size = field
-                            .as_ref()
-                            .map_or_else(|_| "Invalid".to_owned(), dimensions);
-                        if theme::choice(ui, settings.location == *location, location, &size)
-                            .clicked()
-                        {
-                            settings.location.clone_from(location);
+            menu(&field, 285.0, false, |ui| {
+                let path = settings.environment_path();
+                let available = path.is_file();
+                ui.add_enabled_ui(available || settings.captured_environment, |ui| {
+                    theme::toggle(
+                        ui,
+                        &mut settings.captured_environment,
+                        "Captured surroundings",
+                    )
+                    .on_hover_text(path.display().to_string())
+                    .on_disabled_hover_text(format!(
+                        "Place a venue manifest at {}",
+                        path.display()
+                    ));
+                });
+                if settings.captured_environment {
+                    theme::segments(
+                        ui,
+                        &mut settings.environment_renderer,
+                        [
+                            (EnvironmentRenderer::Wgpu, "wgpu".into()),
+                            (EnvironmentRenderer::Bevy, "Bevy".into()),
+                            (EnvironmentRenderer::Nyx, "Nyx".into()),
+                        ],
+                    );
+                    ui.weak(settings.environment_renderer.label());
+                }
+                ui.separator();
+                match &locations.fields {
+                    Ok(fields) => {
+                        for (location, field) in fields {
+                            let size = field
+                                .as_ref()
+                                .map_or_else(|_| "Invalid".to_owned(), dimensions);
+                            if theme::choice(ui, settings.location == *location, location, &size)
+                                .clicked()
+                            {
+                                settings.location.clone_from(location);
+                                if !settings.environment_path().is_file() {
+                                    settings.captured_environment = false;
+                                }
+                                ui.close();
+                            }
                         }
                     }
-                }
-                Err(error) => {
-                    ui.colored_label(theme::RED, format!("{error:#}"));
+                    Err(error) => {
+                        ui.colored_label(theme::RED, format!("{error:#}"));
+                    }
                 }
             });
 
@@ -429,6 +479,7 @@ fn recording_options(ui: &mut Ui, settings: &mut Settings) {
     for (label, path) in [
         ("Parameters", &mut settings.parameter_root),
         ("Motion models", &mut settings.model_directory),
+        ("Environment directory", &mut settings.environment_directory),
     ] {
         ui.add_space(4.0);
         ui.label(theme::heading(label));
@@ -656,6 +707,23 @@ fn slot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_is_opt_in_and_resolves_against_the_current_field() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.environment(), None);
+        settings.captured_environment = true;
+        settings.location = "leipzig".into();
+        let saved: Settings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert_eq!(
+            saved.environment(),
+            Some((
+                settings.environment_directory.join("leipzig.json"),
+                EnvironmentRenderer::Wgpu
+            ))
+        );
+    }
 
     #[test]
     fn settings_survive_serialization() {
