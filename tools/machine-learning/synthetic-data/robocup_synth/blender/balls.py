@@ -20,8 +20,12 @@ from ..staging import read_glb
 from ..storage import checksum, digest
 
 
-def normalize(scene: trimesh.Scene) -> trimesh.Scene:
-    parts = list(scene.dump())
+def normalize(scene: trimesh.Scene, *, inflated: bool = False) -> trimesh.Scene:
+    if inflated:
+        matrix, key = scene.graph["football_inflated"]
+        parts = [scene.geometry[key].copy().apply_transform(matrix)]
+    else:
+        parts = list(scene.dump())
     if not parts or not all(isinstance(m, trimesh.Trimesh) for m in parts):
         message = "Expected a football mesh"
         raise ValueError(message)
@@ -47,6 +51,20 @@ def normalize(scene: trimesh.Scene) -> trimesh.Scene:
             part.visual = part.visual.to_texture()
         part.vertices = (part.vertices - center) / radius
     return trimesh.Scene(parts)
+
+
+def build(source: Path, target: Path) -> None:
+    if source.suffix == ".zip":
+        with ZipFile(source) as archive, TemporaryDirectory() as work:
+            # The pinned dLeom package also includes OBJ and editor files.
+            path = archive.extract("SoccerBall/FootBall.glb", work)
+            unit = normalize(trimesh.load_scene(path))
+    else:
+        unit = normalize(trimesh.load_scene(source), inflated=True)
+    for mesh in unit.geometry.values():
+        mesh.metadata.pop("node", None)
+    # Let the loader compute smooth normals from the final float32 positions.
+    target.write_bytes(export_glb(unit, include_normals=False))
 
 
 def _download(path: Path) -> tuple[dict, trimesh.Scene]:
