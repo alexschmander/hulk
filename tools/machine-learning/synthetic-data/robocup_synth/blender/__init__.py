@@ -19,7 +19,7 @@ def export(source: Path, dest: Path) -> None:
     run("robot_models.nyx", source, dest)
 
 
-def run(module: str, source: Path, dest: Path) -> None:
+def run(module: str, source: Path | str, dest: Path) -> None:
     uv = shutil.which("uv")
     if uv is None:
         message = (
@@ -39,7 +39,7 @@ def run(module: str, source: Path, dest: Path) -> None:
             "python",
             "-m",
             module,
-            str(source.resolve()),
+            str(source.resolve()) if isinstance(source, Path) else source,
             str(dest.resolve()),
         ],
         cwd=PROJECT,
@@ -49,8 +49,7 @@ def run(module: str, source: Path, dest: Path) -> None:
     )
     if process.returncode:
         message = (
-            f"Blender export failed for {source.name} "
-            f"(exit {process.returncode})"
+            f"Blender export failed for {source} (exit {process.returncode})"
         )
         raise RuntimeError(message)
 

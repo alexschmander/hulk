@@ -34,6 +34,7 @@ See [optional footballs](docs/BALLS.md) for Sketchfab downloads and their separa
 
 ## Reviewing the sources
 
+See [building RoboCup masters](docs/STATIC_MODELS.md) for the source scripts.
 Use the asset ID in [the manifest](assets/manifest.tsv). The editable
 masters and [conversion and comparison commands](../../models/README.md#robocup-models)
 live in `tools/models`. See [model sources](docs/ARCHITECTURE.md#model-sources)

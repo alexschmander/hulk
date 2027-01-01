@@ -42,7 +42,7 @@ SHA-256, credit and measurements. Packed Blender files live under
 [`tools/models/robocup`](../../../models/robocup). The four HDR skies, four
 turf texture packs and cast landmarks live in `assets`. The articulated
 robots use the existing masters in [robots](../../../models/robots).
-Builders live on `feat/robocup-synth-static-models`.
+See [building RoboCup masters](STATIC_MODELS.md) for the offline builders.
 
 During input resolution `blender.provision` runs the [shared converter](../../../models/README.md#robocup-models)
 in separate CPU processes. A file lock serializes writers for each source and

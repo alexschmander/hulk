@@ -12,6 +12,11 @@ P](docs/DATASET.md#large-camera-input). On the K1 measured here, the
 vendor's CameraInfo does not describe the large image. The 544×448
 driver output is already rectified.
 
+## Build Blender masters
+
+See [building RoboCup masters](docs/STATIC_MODELS.md) to rebuild a single
+model or the full set from the source scripts.
+
 ## First pair
 
 Follow [setup](docs/SETUP.md) for the Linux driver and library requirements.
