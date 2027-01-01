@@ -31,9 +31,9 @@ pythonpath = ["."]
 extra-paths = ["../../models/src"]
 
 [[tool.ty.overrides]]
-include = ["robocup_synth/blender/reference.py"]
+include = ["robocup_synth/blender/**", "tests/test_blender*.py"]
 # Blender registers these extension modules at import time, without stubs.
-analysis.replace-imports-with-any = ["bpy", "mathutils"]
+analysis.replace-imports-with-any = ["bmesh", "bpy", "mathutils", "mathutils.**"]
 
 [tool.uv.sources]
 torch = [{ index = "pytorch-rocm", group = "rocm" }]
