@@ -61,3 +61,56 @@ export interface Lines {
 	lines: { id: string; points: Pixel[] }[];
 	regions: { reason: string; polygon: Pixel[] }[];
 }
+export const maps = {
+	image: 'RGB',
+	semantic: 'Class',
+	instance: 'Instance',
+	segments: 'Part',
+	depth: 'Depth'
+};
+export type MapId = keyof typeof maps;
+export const overlays = {
+	boxes: 'Boxes',
+	ignore: 'Ignores',
+	joints: 'Robot joints',
+	anchors: 'Robot ground & ball centre',
+	goals: 'Goal corners',
+	lines: 'Field lines',
+	landmarks: 'Landmarks',
+	names: 'Names'
+};
+export type Layers = Record<keyof typeof overlays, boolean>;
+export const colors = [
+	'#ff9a2e',
+	'#ff5fd2',
+	'#ffe45c',
+	'#7ccbff',
+	'#ff7a6b',
+	'#b49cff',
+	'#4fe3e0',
+	'#f7a8ff',
+	'#8bff6b'
+];
+export const paintColor = '#78f6a4';
+export function segmentColor(name: string) {
+	const palette: Record<string, string> = {
+		background: '#5a5468',
+		invalid_lens: '#201a28',
+		turf: '#2f7d4f',
+		floor: '#9a7b5a',
+		goal_net: '#b49cff',
+		person: '#4f8ff7',
+		border_object: '#9fb7c4',
+		own_body: '#ffe45c',
+		ball: colors[0]!,
+		goal_post: colors[1]!,
+		robot: colors[4]!,
+		line_paint: paintColor
+	};
+	return palette[name] ?? '#ffffff';
+}
+export async function get<T>(url: string, signal: AbortSignal): Promise<T> {
+	const response = await fetch(url, { signal });
+	if (!response.ok) throw Error(await response.text());
+	return response.json();
+}
